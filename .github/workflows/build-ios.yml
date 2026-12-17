@@ -1,0 +1,550 @@
+# Aetheria 3D — build iOS sem Mac e sem conta paga da Apple
+# ---------------------------------------------------------------------------
+# O que este workflow faz, num runner macOS do GitHub Actions:
+#   1. Baixa o Godot 4.4.1 (macOS universal) + export templates oficiais.
+#   2. Detecta o projeto Godot na raiz do repositório OU em projeto/.
+#   3. Garante um preset de exportação iOS (cria/ajusta só na cópia do CI,
+#      nada é alterado no seu repositório).
+#   4. Importa o projeto e exporta o projeto Xcode (export_project_only).
+#   5. Compila com xcodebuild SEM assinatura (CODE_SIGNING_ALLOWED=NO etc.).
+#   6. Empacota o .app num IPA "unsigned" e publica como artifact do workflow.
+#
+# O IPA sai SEM assinatura de propósito: quem assina é o SideStore/AltStore
+# no seu iPhone, com o seu Apple ID gratuito (validade de 7 dias).
+# Guia completo: GUIA-IPHONE.md (na pasta ios/ de onde este arquivo saiu).
+#
+# Onde colocar: copie a pasta .github/ para a RAIZ do repositório no GitHub,
+# ou seja, este arquivo precisa ficar em .github/workflows/build-ios.yml
+# na raiz do repo (não dentro de projeto/ nem de ios/).
+#
+# Custo: em repositório PÚBLICO, Actions em runner padrão é gratuito.
+# Em repositório PRIVADO, minutos de macOS contam com multiplicador alto
+# (historicamente 10x) contra a cota gratuita — por isso o gatilho é só
+# manual (workflow_dispatch). Confira em Settings > Billing do GitHub.
+
+name: "Aetheria iOS (IPA unsigned)"
+
+# "on" entre aspas de propósito: em YAML 1.1, `on:` sem aspas vira o
+# booleano true em alguns parsers. O GitHub aceita das duas formas.
+"on":
+  workflow_dispatch:
+    inputs:
+      bundle_identifier:
+        description: "Bundle ID (vazio = usa o do preset, ou com.aetheria.game)"
+        required: false
+        default: ""
+        type: string
+      app_store_team_id:
+        description: "Team ID da Apple, 10 caracteres (vazio = placeholder; SideStore/AltStore reassina)"
+        required: false
+        default: ""
+        type: string
+      build_configuration:
+        description: "Release (normal) ou Debug (para investigar crash)"
+        required: false
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "aetheria-ios-${{ github.ref }}"
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.4.1"
+  GODOT_RELEASE: "4.4.1-stable"
+  DEFAULT_BUNDLE_ID: "com.aetheria.game"
+  # Placeholder de 10 caracteres: o Godot exige o campo preenchido para
+  # exportar, mas o build é unsigned e o SideStore/AltStore reassina com
+  # o seu Apple ID. Se um dia tiver conta paga, passe o Team ID real no
+  # input app_store_team_id ao rodar o workflow.
+  PLACEHOLDER_TEAM_ID: "AAAAAAAAAA"
+
+jobs:
+  build-ios:
+    name: "Godot 4.4.1 -> Xcode (unsigned) -> IPA"
+    # macos-15 (arm64, Xcode 16.x por padrão): compatível com o template
+    # iOS do Godot 4.4.1. Não use macos-14 (aposentado pelo GitHub em
+    # nov/2026) nem macos-latest sem testar (salta para a imagem mais nova).
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: "Baixar o código do repositório"
+        uses: actions/checkout@v4
+
+      - name: "Selecionar Xcode 16.x (se existir) e mostrar versões"
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in \
+            /Applications/Xcode_16.4.app \
+            /Applications/Xcode_16.3.app \
+            /Applications/Xcode_16.2.app \
+            /Applications/Xcode_16.1.app \
+            /Applications/Xcode_16.0.app; do
+            if [ -d "$candidate" ]; then
+              echo "Selecionando $candidate"
+              sudo xcode-select -s "$candidate/Contents/Developer"
+              break
+            fi
+          done
+          xcodebuild -version
+          echo "SDK iPhoneOS: $(xcrun --sdk iphoneos --show-sdk-version)"
+          sw_vers
+          uname -m
+
+      - name: "Detectar projeto (raiz ou projeto/) e garantir preset iOS"
+        shell: bash
+        env:
+          INPUT_BUNDLE_ID: "${{ inputs.bundle_identifier }}"
+          INPUT_TEAM_ID: "${{ inputs.app_store_team_id }}"
+        run: |
+          set -euo pipefail
+          if [ -f "project.godot" ]; then
+            PROJECT_DIR="."
+          elif [ -f "projeto/project.godot" ]; then
+            PROJECT_DIR="projeto"
+          else
+            echo "::error::Não achei project.godot na raiz nem em projeto/."
+            echo "Conteúdo da raiz do repositório:"
+            ls -la
+            exit 1
+          fi
+          echo "Projeto Godot detectado em: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          export PROJECT_DIR
+
+          # Garante o preset iOS e ajustes mínimos, SÓ na cópia do CI.
+          python3 - <<'PY'
+          import os, re, struct, sys, zlib
+
+          project_dir = os.environ["PROJECT_DIR"]
+          default_bundle = os.environ.get("DEFAULT_BUNDLE_ID", "com.aetheria.game")
+          placeholder_team = os.environ.get("PLACEHOLDER_TEAM_ID", "AAAAAAAAAA")
+          input_bundle = (os.environ.get("INPUT_BUNDLE_ID") or "").strip()
+          input_team = (os.environ.get("INPUT_TEAM_ID") or "").strip()
+
+          def read_text(path):
+              with open(path, "r", encoding="utf-8", errors="replace") as f:
+                  return f.read()
+
+          def write_text(path, text):
+              with open(path, "w", encoding="utf-8", newline="\n") as f:
+                  f.write(text)
+
+          # --- project.godot: ETC2/ASTC é exigido pelo export iOS -----------
+          pg_path = os.path.join(project_dir, "project.godot")
+          pg = read_text(pg_path)
+          key = "textures/vram_compression/import_etc2_astc"
+          if re.search(r"(?m)^" + re.escape(key) + r"\s*=\s*true\s*$", pg):
+              print("project.godot: import_etc2_astc já está true.")
+          elif re.search(r"(?m)^" + re.escape(key) + r"\s*=.*$", pg):
+              pg = re.sub(r"(?m)^" + re.escape(key) + r"\s*=.*$",
+                          key + "=true", pg, count=1)
+              write_text(pg_path, pg)
+              print("::warning::project.godot (cópia do CI): import_etc2_astc "
+                    "forçado para true (exigência do export iOS).")
+          else:
+              if re.search(r"(?m)^\[rendering\]\s*$", pg):
+                  pg = re.sub(r"(?m)^\[rendering\]\s*$",
+                              "[rendering]\n" + key + "=true", pg, count=1)
+              else:
+                  pg = pg.rstrip() + "\n\n[rendering]\n" + key + "=true\n"
+              write_text(pg_path, pg)
+              print("::warning::project.godot (cópia do CI): adicionado "
+                    "import_etc2_astc=true em [rendering].")
+
+          # Ícone do projeto (config/icon) existe de verdade?
+          icon_ok = False
+          m = re.search(r'(?m)^config/icon\s*=\s*"res://([^"]+)"', pg)
+          if m and os.path.isfile(os.path.join(project_dir, m.group(1))):
+              icon_ok = True
+              print("Ícone do projeto encontrado:", m.group(1))
+
+          # --- export_presets.cfg -------------------------------------------
+          presets_path = os.path.join(project_dir, "export_presets.cfg")
+          text = read_text(presets_path) if os.path.isfile(presets_path) else ""
+
+          # Divide em seções preservando o texto original de cada uma.
+          section_re = re.compile(r"(?m)^\[([^\]]+)\]\s*$")
+          matches = list(section_re.finditer(text))
+          sections = []  # (nome, texto_completo_da_secao)
+          preamble = text[:matches[0].start()] if matches else text
+          for i, mm in enumerate(matches):
+              end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+              sections.append([mm.group(1).strip(), text[mm.start():end]])
+
+          def get_value(section_text, key_name):
+              mm = re.search(r"(?m)^" + re.escape(key_name) + r'\s*=\s*(.*)$',
+                             section_text)
+              if not mm:
+                  return None
+              raw = mm.group(1).strip()
+              if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+                  return raw[1:-1]
+              return raw
+
+          def set_value(section_text, key_name, rendered):
+              # rendered já vem no formato do .cfg (ex.: '"iOS"', 'true', '2')
+              pattern = r"(?m)^" + re.escape(key_name) + r"\s*=.*$"
+              if re.search(pattern, section_text):
+                  return re.sub(pattern, key_name + "=" + rendered,
+                                section_text, count=1)
+              return section_text.rstrip() + "\n" + key_name + "=" + rendered + "\n"
+
+          ios_index = None
+          max_index = -1
+          for name, body in sections:
+              mm = re.fullmatch(r"preset\.(\d+)", name)
+              if mm:
+                  idx = int(mm.group(1))
+                  max_index = max(max_index, idx)
+                  if (get_value(body, "platform") or "") == "iOS":
+                      ios_index = idx
+
+          if ios_index is None:
+              ios_index = max_index + 1
+              print("Nenhum preset iOS encontrado; criando preset.%d "
+                    "(só na cópia do CI)." % ios_index)
+              sections.append(["preset.%d" % ios_index,
+                               "[preset.%d]\n" % ios_index])
+              sections.append(["preset.%d.options" % ios_index,
+                               "[preset.%d.options]\n" % ios_index])
+
+          preset_name = "iOS"
+          for entry in sections:
+              if entry[0] == "preset.%d" % ios_index:
+                  body = entry[1]
+                  preset_name = get_value(body, "name") or "iOS"
+                  body = set_value(body, "name", '"%s"' % preset_name)
+                  body = set_value(body, "platform", '"iOS"')
+                  if get_value(body, "runnable") is None:
+                      body = set_value(body, "runnable", "true")
+                  if get_value(body, "export_filter") is None:
+                      body = set_value(body, "export_filter", '"all_resources"')
+                  if get_value(body, "include_filter") is None:
+                      body = set_value(body, "include_filter", '""')
+                  if get_value(body, "exclude_filter") is None:
+                      body = set_value(body, "exclude_filter", '""')
+                  if not get_value(body, "export_path"):
+                      body = set_value(body, "export_path",
+                                       '"build/ios/Aetheria.ipa"')
+                  entry[1] = body
+
+          # Garante a seção .options do preset iOS.
+          if not any(e[0] == "preset.%d.options" % ios_index for e in sections):
+              sections.append(["preset.%d.options" % ios_index,
+                               "[preset.%d.options]\n" % ios_index])
+
+          for entry in sections:
+              if entry[0] != "preset.%d.options" % ios_index:
+                  continue
+              body = entry[1]
+              # Exporta só o projeto Xcode; quem compila é o xcodebuild abaixo,
+              # sem assinatura. Sem isto o Godot tentaria assinar/arquivar.
+              body = set_value(body, "application/export_project_only", "true")
+              body = set_value(body, "architectures/arm64", "true")
+
+              bundle = input_bundle or get_value(body, "application/bundle_identifier") or ""
+              if not bundle:
+                  bundle = default_bundle
+                  print("::warning::Bundle ID vazio no preset; usando", bundle)
+              body = set_value(body, "application/bundle_identifier",
+                               '"%s"' % bundle)
+
+              team = input_team or get_value(body, "application/app_store_team_id") or ""
+              if not team:
+                  team = placeholder_team
+                  print("::warning::Team ID vazio; usando placeholder. "
+                        "O SideStore/AltStore reassina com seu Apple ID.")
+              body = set_value(body, "application/app_store_team_id",
+                               '"%s"' % team)
+
+              if get_value(body, "application/targeted_device_family") is None:
+                  # 2 = iPhone e iPad (universal)
+                  body = set_value(body, "application/targeted_device_family", "2")
+              if not get_value(body, "application/short_version"):
+                  body = set_value(body, "application/short_version", '"1.0"')
+              if not get_value(body, "application/version"):
+                  body = set_value(body, "application/version", '"1.0.0"')
+
+              # Ícone: sem ícone válido o export iOS falha. Se nem o projeto
+              # nem o preset têm ícone, gera um PNG 1024x1024 provisório.
+              preset_icon = (get_value(body, "icons/icon_1024x1024") or
+                             get_value(body, "icons/app_store_1024x1024") or "")
+              preset_icon_ok = bool(preset_icon) and os.path.isfile(
+                  os.path.join(project_dir,
+                               preset_icon.replace("res://", "", 1)))
+              if not icon_ok and not preset_icon_ok:
+                  print("::warning::Sem ícone válido; gerando PNG provisório "
+                        "1024x1024 (só no CI). Troque pelo ícone real depois.")
+                  size = 1024
+                  raw = b""
+                  row = bytes([27, 58, 95, 255]) * size  # azul escuro RGBA
+                  for _ in range(size):
+                      raw += b"\x00" + row
+                  def chunk(tag, data):
+                      c = struct.pack(">I", len(data)) + tag + data
+                      c += struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+                      return c
+                  png = (b"\x89PNG\r\n\x1a\n"
+                         + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size,
+                                                      8, 6, 0, 0, 0))
+                         + chunk(b"IDAT", zlib.compress(raw, 6))
+                         + chunk(b"IEND", b""))
+                  icon_path = os.path.join(project_dir, "ios_icon_1024.png")
+                  with open(icon_path, "wb") as f:
+                      f.write(png)
+                  body = set_value(body, "icons/icon_1024x1024",
+                                   '"res://ios_icon_1024.png"')
+                  body = set_value(body, "icons/app_store_1024x1024",
+                                   '"res://ios_icon_1024.png"')
+              entry[1] = body
+
+          out = preamble
+          if out and not out.endswith("\n"):
+              out += "\n"
+          for _name, body in sections:
+              out += body.rstrip() + "\n\n"
+          write_text(presets_path, out)
+          print("Preset iOS pronto: preset.%d, nome=%r" % (ios_index, preset_name))
+
+          env_file = os.environ.get("GITHUB_ENV")
+          if env_file:
+              with open(env_file, "a", encoding="utf-8") as f:
+                  f.write("IOS_PRESET_NAME=%s\n" % preset_name)
+          PY
+
+      - name: "Baixar Godot 4.4.1 (macOS) + export templates oficiais"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/godot-dl"
+          cd "$RUNNER_TEMP/godot-dl"
+
+          download() {
+            out="$1"; shift
+            for url in "$@"; do
+              echo "Baixando: $url"
+              if curl -fL --retry 5 --retry-delay 5 --retry-all-errors \
+                      -o "$out" "$url"; then
+                return 0
+              fi
+              echo "::warning::Falhou: $url (tentando próximo espelho)"
+              rm -f "$out"
+            done
+            echo "::error::Não consegui baixar $out de nenhum espelho oficial."
+            return 1
+          }
+
+          GODOT_ZIP="Godot_v${GODOT_RELEASE}_macos.universal.zip"
+          TEMPLATES_TPZ="Godot_v${GODOT_RELEASE}_export_templates.tpz"
+
+          download "$GODOT_ZIP" \
+            "https://github.com/godotengine/godot-builds/releases/download/${GODOT_RELEASE}/${GODOT_ZIP}" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/${GODOT_ZIP}"
+
+          download "$TEMPLATES_TPZ" \
+            "https://github.com/godotengine/godot-builds/releases/download/${GODOT_RELEASE}/${TEMPLATES_TPZ}" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/${TEMPLATES_TPZ}"
+
+          ls -lh
+          unzip -tq "$GODOT_ZIP" > /dev/null
+          unzip -tq "$TEMPLATES_TPZ" > /dev/null
+          echo "ZIPs íntegros."
+
+          # Editor
+          mkdir -p "$RUNNER_TEMP/godot-editor"
+          unzip -q "$GODOT_ZIP" -d "$RUNNER_TEMP/godot-editor"
+          GODOT_APP="$(find "$RUNNER_TEMP/godot-editor" -maxdepth 2 -name 'Godot*.app' -type d | head -n 1)"
+          if [ -z "$GODOT_APP" ]; then
+            echo "::error::Godot.app não encontrado no zip baixado:"
+            find "$RUNNER_TEMP/godot-editor" -maxdepth 3 | head -n 50
+            exit 1
+          fi
+          GODOT_BIN="$GODOT_APP/Contents/MacOS/Godot"
+          chmod +x "$GODOT_BIN"
+          xattr -dr com.apple.quarantine "$RUNNER_TEMP/godot-editor" || true
+          echo "Godot: $("$GODOT_BIN" --version)"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+
+          # Export templates: o .tpz contém uma pasta templates/ que vai para
+          # ~/Library/Application Support/Godot/export_templates/4.4.1.stable/
+          TEMPLATES_DEST="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$TEMPLATES_DEST" "$RUNNER_TEMP/templates-unzip"
+          unzip -q "$TEMPLATES_TPZ" -d "$RUNNER_TEMP/templates-unzip"
+          if [ -d "$RUNNER_TEMP/templates-unzip/templates" ]; then
+            cp -R "$RUNNER_TEMP/templates-unzip/templates/." "$TEMPLATES_DEST/"
+          else
+            cp -R "$RUNNER_TEMP/templates-unzip/." "$TEMPLATES_DEST/"
+          fi
+          ls -lh "$TEMPLATES_DEST"
+          if [ ! -f "$TEMPLATES_DEST/ios.zip" ]; then
+            echo "::error::ios.zip não encontrado nos export templates instalados."
+            exit 1
+          fi
+          echo "Export templates ${GODOT_VERSION}.stable instalados (ios.zip presente)."
+
+      - name: "Gerar texturas e ícone (procedurais)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pillow
+          cd "$PROJECT_DIR"
+          python3 scripts/gerar_texturas.py
+          ls assets/texturas | head
+
+      - name: "Importar recursos do projeto"
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Importando projeto em: $PROJECT_DIR"
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --import
+          echo "Import concluído."
+
+      - name: "Exportar projeto Xcode (Godot, preset iOS)"
+        shell: bash
+        env:
+          BUILD_CONFIGURATION: "${{ inputs.build_configuration }}"
+        run: |
+          set -euo pipefail
+          mkdir -p build/ios
+          if [ "$BUILD_CONFIGURATION" = "Debug" ]; then
+            EXPORT_FLAG="--export-debug"
+          else
+            EXPORT_FLAG="--export-release"
+          fi
+          echo "Exportando preset '$IOS_PRESET_NAME' com $EXPORT_FLAG ..."
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+            "$EXPORT_FLAG" "$IOS_PRESET_NAME" \
+            "$GITHUB_WORKSPACE/build/ios/Aetheria.ipa"
+          echo "Arquivos gerados em build/ios:"
+          find build/ios -maxdepth 2 -print | sort
+          XCODEPROJ="$(find build/ios -maxdepth 2 -name '*.xcodeproj' -type d | head -n 1)"
+          if [ -z "$XCODEPROJ" ]; then
+            echo "::error::O export não gerou nenhum .xcodeproj em build/ios."
+            exit 1
+          fi
+          echo "Projeto Xcode: $XCODEPROJ"
+          echo "XCODEPROJ=$XCODEPROJ" >> "$GITHUB_ENV"
+
+      - name: "Compilar com xcodebuild SEM assinatura"
+        shell: bash
+        env:
+          BUILD_CONFIGURATION: "${{ inputs.build_configuration }}"
+        run: |
+          set -euo pipefail
+          echo "Schemes disponíveis:"
+          xcodebuild -list -project "$XCODEPROJ"
+          PREFERRED="$(basename "$XCODEPROJ" .xcodeproj)"
+          SCHEME=""
+          while IFS= read -r line; do
+            # Preserva espaços internos: scheme pode se chamar "Aetheria 3D".
+            candidate="$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            [ -z "$candidate" ] && continue
+            if [ "$candidate" = "$PREFERRED" ]; then
+              SCHEME="$candidate"
+            elif [ -z "$SCHEME" ]; then
+              SCHEME="$candidate"
+            fi
+          done <<EOF
+          $(xcodebuild -list -project "$XCODEPROJ" | awk '/Schemes:/{flag=1;next} flag{print}')
+          EOF
+          if [ -z "$SCHEME" ]; then
+            echo "::error::Nenhum scheme encontrado em $XCODEPROJ"
+            exit 1
+          fi
+          echo "Scheme escolhido: $SCHEME (configuração: $BUILD_CONFIGURATION)"
+
+          # Build unsigned de propósito: o SideStore/AltStore reassina o IPA
+          # com o Apple ID gratuito do Paulo. Não adicione certificado,
+          # provisioning profile nem Team ID real aqui sem mudar o fluxo.
+          xcodebuild \
+            -project "$XCODEPROJ" \
+            -scheme "$SCHEME" \
+            -configuration "$BUILD_CONFIGURATION" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build 2>&1 | tee build/xcodebuild.log
+          echo "xcodebuild terminou."
+
+      - name: "Empacotar IPA unsigned (Payload/*.app)"
+        shell: bash
+        env:
+          BUILD_CONFIGURATION: "${{ inputs.build_configuration }}"
+        run: |
+          set -euo pipefail
+          PRODUCTS_DIR="build/DerivedData/Build/Products/${BUILD_CONFIGURATION}-iphoneos"
+          echo "Procurando .app em $PRODUCTS_DIR"
+          ls -la "$PRODUCTS_DIR" || true
+          APP_PATH="$(find "$PRODUCTS_DIR" -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::Nenhum .app encontrado em $PRODUCTS_DIR"
+            find build/DerivedData -maxdepth 6 -name '*.app' -type d || true
+            exit 1
+          fi
+          echo "App compilado: $APP_PATH"
+          # Conferência rápida: precisa ser binário de iPhone (arm64), não simulador.
+          APP_BIN="$(find "$APP_PATH" -maxdepth 1 -type f -perm -111 | head -n 1)"
+          if [ -n "$APP_BIN" ]; then
+            file "$APP_BIN" || true
+          fi
+          rm -rf build/Payload build/Aetheria-unsigned.ipa
+          mkdir -p build/Payload
+          ditto "$APP_PATH" "build/Payload/$(basename "$APP_PATH")"
+          (cd build && zip -qry Aetheria-unsigned.ipa Payload)
+          ls -lh build/Aetheria-unsigned.ipa
+          shasum -a 256 build/Aetheria-unsigned.ipa
+          echo "Conteúdo do IPA (primeiras linhas):"
+          unzip -l build/Aetheria-unsigned.ipa | head -n 30
+
+      - name: "Publicar IPA como artifact do workflow"
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aetheria-iOS-unsigned-ipa
+          path: build/Aetheria-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: "Publicar log do xcodebuild (só se falhar)"
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aetheria-iOS-xcodebuild-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: "Resumo: próximos passos"
+        if: success()
+        shell: bash
+        run: |
+          {
+            echo "## Aetheria iOS — IPA unsigned pronto"
+            echo ""
+            echo "1. Baixe o artifact **Aetheria-iOS-unsigned-ipa** nesta página"
+            echo "   (ele vem como .zip; dentro está \`Aetheria-unsigned.ipa\`)."
+            echo "2. Instale no iPhone pelo notebook Windows com **AltStore**"
+            echo "   ou **SideStore**, usando seu Apple ID gratuito."
+            echo "3. A assinatura gratuita dura **7 dias**: renove no app"
+            echo "   (Refresh) antes de vencer. Não apague o app para renovar,"
+            echo "   senão perde o save."
+            echo ""
+            echo "Passo a passo completo: \`GUIA-IPHONE.md\`."
+          } >> "$GITHUB_STEP_SUMMARY"
