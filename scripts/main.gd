@@ -55,7 +55,11 @@ const RARIDADES := [
 const PODERES_ARMA := ["Explosão elemental ao acertar","Rastro que queima inimigos","Chance de raio em cadeia","Rouba vida a cada golpe","Congela e reduz velocidade","Combo carrega o dobro de EX","Projéteis ricocheteiam","Escudo ao usar EX"]
 
 var tex := {}
+var tex_nor := {}
+var tex_rough := {}
+var modelos := {}
 var mat_cache := {}
+var textura_suave: Texture2D
 var rng := RandomNumberGenerator.new()
 var player: CharacterBody3D
 var corpo: Node3D
@@ -79,6 +83,8 @@ var fog_base := 0.00042
 var grama_mesh: ArrayMesh
 var grama_mats := {}
 var arma_mesh: MeshInstance3D
+var anim_jogador: AnimationPlayer
+var anim_atual := ""
 var camera_rig: Node3D
 var camera: Camera3D
 var sol: DirectionalLight3D
@@ -195,10 +201,45 @@ func _registrar_inputs() -> void:
 			InputMap.action_add_event(nome, ev)
 
 func _carregar_texturas() -> void:
+	# PBR real CC0 (Poly Haven, baixado por scripts/baixar_assets.py):
+	# <nome>.jpg albedo + <nome>_nor.jpg normal + <nome>_rough.jpg roughness.
+	# Fallback: PNG procedural antigo, para o jogo nunca quebrar sem assets.
 	var nomes := ["grama","terra","areia","neve","pedra","lama","obsidiana","cristal","folhas_ambar","folhagem_verde","folhagem_ambar","folhagem_neve","folhagem_pantano","casca","tijolo_vermelho","pedra_gelo","arenito","paralelepipedo","madeira","madeira_escura","telha_vermelha","telha_azul","telha_dourada","agua"]
 	for n in nomes:
-		var p: String = "res://assets/texturas/" + n + ".png"
-		if ResourceLoader.exists(p): tex[n] = load(p)
+		for ext in [".jpg", ".png"]:
+			var p: String = "res://assets/texturas/" + n + ext
+			if ResourceLoader.exists(p):
+				tex[n] = load(p); break
+		var pn: String = "res://assets/texturas/" + n + "_nor.jpg"
+		if ResourceLoader.exists(pn): tex_nor[n] = load(pn)
+		var pr: String = "res://assets/texturas/" + n + "_rough.jpg"
+		if ResourceLoader.exists(pr): tex_rough[n] = load(pr)
+	# modelos 3D CC0 (glTF) — arvores, grama, rochas e props medievais
+	var pcav := "res://assets/modelos/cavaleiro.gltf"
+	if ResourceLoader.exists(pcav): modelos["cavaleiro"] = load(pcav)
+	for id in ["fir_sapling","island_tree_02","grass_medium_01","rock_07","wooden_barrels_01","wooden_crate_01","wooden_lantern_01"]:
+		# .glb decimado p/ celular (gerado por baixar_assets.py); fallback .gltf
+		var pm: String = "res://assets/modelos/" + id + ".glb"
+		if not ResourceLoader.exists(pm):
+			pm = "res://assets/modelos/" + id + "/" + id + "_1k.gltf"
+		if ResourceLoader.exists(pm): modelos[id] = load(pm)
+	# textura radial suave p/ particulas (sem quadrados duros)
+	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
+	for y in 128:
+		for x in 128:
+			var d := Vector2(x-63.5, y-63.5).length() / 63.5
+			var a := clampf(1.0-d, 0.0, 1.0)
+			img.set_pixel(x, y, Color(1,1,1, a*a*(3.0-2.0*a)))
+	textura_suave = ImageTexture.create_from_image(img)
+
+func _instanciar_modelo(id: String, pai: Node, pos: Vector3, escala: float, rot_y := 0.0) -> Node3D:
+	if not modelos.has(id): return null
+	var inst: Node3D = (modelos[id] as PackedScene).instantiate()
+	inst.position = pos
+	inst.scale = Vector3.ONE * escala
+	inst.rotation.y = rot_y
+	pai.add_child(inst)
+	return inst
 
 func material(nome_tex: String, cor := Color.WHITE, rug := 0.92, emissao := 0.0) -> StandardMaterial3D:
 	var chave := nome_tex + "|" + str(cor) + "|" + str(emissao)
@@ -207,10 +248,22 @@ func material(nome_tex: String, cor := Color.WHITE, rug := 0.92, emissao := 0.0)
 	m.albedo_color = cor
 	if tex.has(nome_tex):
 		m.albedo_texture = tex[nome_tex]
-		m.uv1_scale = Vector3(3,3,3)
+		# triplanar mundial: textura em escala real (metros), sem esticar em
+		# caixas/cilindros grandes como casas, muralhas e troncos
+		m.uv1_triplanar = true
+		m.uv1_world_triplanar = true
+		m.uv1_scale = Vector3(0.42,0.42,0.42)
 		m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		if tex_nor.has(nome_tex):
+			m.normal_enabled = true
+			m.normal_texture = tex_nor[nome_tex]
+			m.normal_scale = 0.85
+		if tex_rough.has(nome_tex):
+			m.roughness_texture = tex_rough[nome_tex]
+			m.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
 	m.roughness = rug
-	m.metallic = 0.04
+	m.metallic = 0.0
+	m.metallic_specular = 0.42
 	if emissao > 0.0:
 		m.emission_enabled = true
 		m.emission = cor
@@ -305,13 +358,23 @@ func _criar_ambiente() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
-	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color(0.10,0.34,0.72); sm.sky_horizon_color = Color(0.82,0.88,0.94)
-	sm.sky_curve = 0.09; sm.sky_energy_multiplier = 1.0
-	sm.ground_bottom_color = Color(0.10,0.16,0.20); sm.ground_horizon_color = Color(0.72,0.78,0.84)
-	sm.ground_curve = 0.06; sm.ground_energy_multiplier = 0.9
-	sm.sun_angle_max = 24.0; sm.sun_curve = 0.045
-	sky.sky_material = sm
+	var hdri_path := "res://assets/ceu/ceu_dia.hdr"
+	if ResourceLoader.exists(hdri_path):
+		# ceu fotografico real (HDRI CC0) p/ luz ambiente e reflexos realistas
+		var pano := PanoramaSkyMaterial.new()
+		pano.panorama = load(hdri_path)
+		pano.energy_multiplier = 0.85
+		sky.sky_material = pano
+		sky.process_mode = Sky.PROCESS_MODE_AUTOMATIC
+		sky.radiance_size = Sky.RADIANCE_SIZE_256
+	else:
+		var sm := ProceduralSkyMaterial.new()
+		sm.sky_top_color = Color(0.10,0.34,0.72); sm.sky_horizon_color = Color(0.82,0.88,0.94)
+		sm.sky_curve = 0.09; sm.sky_energy_multiplier = 1.0
+		sm.ground_bottom_color = Color(0.10,0.16,0.20); sm.ground_horizon_color = Color(0.72,0.78,0.84)
+		sm.ground_curve = 0.06; sm.ground_energy_multiplier = 0.9
+		sm.sun_angle_max = 24.0; sm.sun_curve = 0.045
+		sky.sky_material = sm
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_sky_contribution = 0.42
@@ -336,6 +399,21 @@ func _criar_ambiente() -> void:
 	env.fog_sun_scatter = 0.28
 	env.fog_density = fog_base
 	env.fog_sky_affect = 0.32
+	# oclusao ambiente e nevoa volumetrica (renderer Mobile/Forward+);
+	# no Compatibility estas opcoes sao ignoradas sem quebrar
+	var forward_plus := str(ProjectSettings.get_setting("rendering/renderer/rendering_method")) == "forward_plus"
+	env.ssao_enabled = forward_plus
+	env.ssao_radius = 2.2
+	env.ssao_intensity = 1.15
+	env.ssao_power = 1.35
+	env.ssil_enabled = forward_plus
+	env.ssil_radius = 6.0
+	env.ssil_intensity = 0.55
+	env.volumetric_fog_enabled = forward_plus
+	env.volumetric_fog_density = 0.006
+	env.volumetric_fog_albedo = Color(0.82,0.88,0.94)
+	env.volumetric_fog_emission_energy = 0.0
+	env.volumetric_fog_length = 420.0
 	ambiente.environment = env
 	add_child(ambiente)
 	sol = DirectionalLight3D.new()
@@ -373,11 +451,13 @@ func _criar_ambiente() -> void:
 	# nuvens: grupos de esferas achatadas em 2 camadas, topo claro e base sombreada
 	nuvens = Node3D.new(); add_child(nuvens)
 	nuvens_mats.clear()
-	for cfg_n in [[Color(1,0.99,0.97,0.60),0],[Color(0.88,0.91,0.97,0.52),1],[Color(0.62,0.68,0.80,0.42),2]]:
-		var cm := StandardMaterial3D.new()
-		cm.albedo_color = cfg_n[0]; cm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		cm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		cm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	for cfg_n in [[Color(1,0.99,0.97,0.62),0],[Color(0.88,0.91,0.97,0.54),1],[Color(0.60,0.66,0.80,0.44),2]]:
+		# shader de nuvem macia: borda dissolvida por fresnel + ruido animado
+		var nsh := Shader.new()
+		nsh.code = "shader_type spatial;\nrender_mode unshaded, blend_mix, depth_draw_never, cull_disabled;\nuniform vec4 cor : source_color = vec4(1.0);\nfloat hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }\nfloat ruido(vec2 p){ vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }\nvoid fragment(){ float fres = abs(dot(normalize(NORMAL), normalize(VIEW))); float n = ruido(UV*7.0 + TIME*0.012) * 0.55 + ruido(UV*17.0 - TIME*0.008) * 0.45; float a = cor.a * smoothstep(0.0, 0.75, fres) * smoothstep(0.18, 0.85, n + fres*0.35); ALBEDO = cor.rgb; ALPHA = a; }"
+		var cm := ShaderMaterial.new()
+		cm.shader = nsh
+		cm.set_shader_parameter("cor", cfg_n[0])
 		cm.set_meta("base", cfg_n[0])
 		nuvens_mats.append(cm)
 	var r := RandomNumberGenerator.new(); r.seed = 777
@@ -524,11 +604,14 @@ func _montar_humanoide(pai: Node3D, cor: Color, cor2: Color, arma_tipo: String, 
 	# humanoide articulado: quadril, torso, cabeca com cabelo/rosto, bracos e
 	# pernas em 2 segmentos com pivos nas juntas, capa e arma detalhada
 	var refs := {}
-	var pele := material_cor(Color(0.93,0.73,0.57))
-	var roupa := material_cor(cor.darkened(0.30))
-	var roupa_clara := material_cor(cor.lightened(0.12))
-	var metal := material_cor(Color(0.56,0.59,0.68))
-	metal.metallic = 0.38; metal.roughness = 0.38
+	var pele := material_cor(Color(0.86,0.64,0.48))
+	pele.roughness = 0.62
+	var roupa := material_cor(cor.darkened(0.42).lerp(Color(0.23,0.20,0.20),0.28))
+	roupa.roughness = 0.94
+	var roupa_clara := material_cor(cor.darkened(0.16).lerp(Color(0.42,0.38,0.36),0.22))
+	roupa_clara.roughness = 0.88
+	var metal := material_cor(Color(0.52,0.55,0.62))
+	metal.metallic = 0.86; metal.roughness = 0.34; metal.metallic_specular = 0.9
 	var couro := material_cor(Color(0.34,0.22,0.13))
 	var escuro := material_cor(Color(0.20,0.19,0.27))
 	# pernas (pivo no quadril y=1.02, joelho no meio)
@@ -608,7 +691,7 @@ func _montar_humanoide(pai: Node3D, cor: Color, cor2: Color, arma_tipo: String, 
 
 func _montar_arma(mao: Node3D, tipo: String, cor: Color, cor2: Color) -> MeshInstance3D:
 	var grupo := Node3D.new(); grupo.position = Vector3(0,-0.55,0.05); mao.add_child(grupo)
-	var metal := material_cor(Color(0.85,0.88,0.95)); metal.metallic = 0.7; metal.roughness = 0.22
+	var metal := material_cor(Color(0.78,0.81,0.87)); metal.metallic = 0.92; metal.roughness = 0.20; metal.metallic_specular = 1.0
 	var brilho := material_cor(cor2, 2.0)
 	var couro := material_cor(Color(0.30,0.20,0.12))
 	var principal: MeshInstance3D
@@ -647,17 +730,58 @@ func _montar_arma(mao: Node3D, tipo: String, cor: Color, cor2: Color) -> MeshIns
 			principal = lamina
 	return principal
 
+func _tingir_modelo(inst: Node, cor: Color) -> void:
+	for filho in inst.find_children("*", "MeshInstance3D", true, false):
+		var mi := filho as MeshInstance3D
+		if mi.mesh == null: continue
+		for si in mi.mesh.get_surface_count():
+			var mat = mi.get_surface_override_material(si)
+			if mat == null: mat = mi.mesh.surface_get_material(si)
+			if mat is StandardMaterial3D:
+				var dup := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				var nome_mat := dup.resource_name.to_lower()
+				if nome_mat.contains("red") or nome_mat.contains("detail"):
+					dup.albedo_color = cor
+				elif nome_mat.contains("armor") and not nome_mat.contains("dark"):
+					dup.albedo_color = dup.albedo_color.lerp(cor, 0.22)
+				dup.metallic = maxf(dup.metallic, 0.35) if nome_mat.contains("armor") else dup.metallic
+				dup.roughness = clampf(dup.roughness, 0.32, 0.92)
+				mi.set_surface_override_material(si, dup)
+
 func _montar_corpo() -> void:
 	for f in corpo.get_children(): f.queue_free()
 	var dados: Dictionary = CLASSES[classe_atual]
 	var cor: Color = dados.cor; var cor2: Color = dados.cor2
-	var refs := _montar_humanoide(corpo, cor, cor2, dados.arma, true)
-	braco_dir = refs["braco_dir"]; braco_esq = refs["braco_esq"]
-	antebraco_dir = refs["ante_dir"]; antebraco_esq = refs["ante_esq"]
-	perna_dir = refs["perna_dir"]; perna_esq = refs["perna_esq"]
-	canela_dir = refs["canela_dir"]; canela_esq = refs["canela_esq"]
-	cabeca_node = refs["cabeca"]; capa_node = refs["capa"]
-	arma_mesh = refs["arma"]
+	anim_jogador = null; anim_atual = ""
+	if modelos.has("cavaleiro"):
+		# personagem real CC0 (Quaternius, rigado e animado)
+		var inst: Node3D = (modelos["cavaleiro"] as PackedScene).instantiate()
+		inst.scale = Vector3.ONE * 0.98
+		inst.rotation.y = PI
+		corpo.add_child(inst)
+		_tingir_modelo(inst, cor)
+		var aps := inst.find_children("*", "AnimationPlayer", true, false)
+		if not aps.is_empty():
+			anim_jogador = aps[0] as AnimationPlayer
+			for nome_anim in anim_jogador.get_animation_list():
+				var anim := anim_jogador.get_animation(nome_anim)
+				if nome_anim in ["Idle","Walk","Run"]: anim.loop_mode = Animation.LOOP_LINEAR
+			anim_jogador.play("Idle"); anim_atual = "Idle"
+		# referencias dummy p/ sistemas antigos nao quebrarem
+		braco_dir = Node3D.new(); corpo.add_child(braco_dir)
+		braco_esq = Node3D.new(); corpo.add_child(braco_esq)
+		antebraco_dir = Node3D.new(); corpo.add_child(antebraco_dir)
+		antebraco_esq = Node3D.new(); corpo.add_child(antebraco_esq)
+		perna_dir = null; perna_esq = null; canela_dir = null; canela_esq = null
+		cabeca_node = null; capa_node = null; arma_mesh = null
+	else:
+		var refs := _montar_humanoide(corpo, cor, cor2, dados.arma, true)
+		braco_dir = refs["braco_dir"]; braco_esq = refs["braco_esq"]
+		antebraco_dir = refs["ante_dir"]; antebraco_esq = refs["ante_esq"]
+		perna_dir = refs["perna_dir"]; perna_esq = refs["perna_esq"]
+		canela_dir = refs["canela_dir"]; canela_esq = refs["canela_esq"]
+		cabeca_node = refs["cabeca"]; capa_node = refs["capa"]
+		arma_mesh = refs["arma"]
 	var luz := OmniLight3D.new(); luz.light_color = cor; luz.light_energy = 0.45; luz.omni_range = 7
 	luz.position = Vector3(0,2.3,0.4); corpo.add_child(luz)
 	var nome := Label3D.new(); nome.text = "Paulo  Nv " + str(nivel); nome.font_size = 44
@@ -734,6 +858,7 @@ func _cor_vertice_terreno(x: float, z: float, h: float, t: Dictionary) -> Color:
 	if h > 36.0:
 		cor = cor.lerp(Color(1.04,1.05,1.10), clampf((h-36.0)/26.0,0.0,0.85))
 	# caminhos de terra: raios saindo do centro das cidades + anel da praca
+	var mascara_caminho := 0.0
 	var pp := Vector2(x,z)
 	for c in CIDADES:
 		var d: float = pp.distance_to(c.pos)
@@ -742,8 +867,85 @@ func _cor_vertice_terreno(x: float, z: float, h: float, t: Dictionary) -> Color:
 			var raio_path := pow(absf(sin(ang*4.0)), 14.0)
 			var mascara := raio_path * smoothstep(185.0, 70.0, d) * smoothstep(34.0, 52.0, d)
 			var anel := smoothstep(9.0, 2.0, absf(d-52.0)) * 0.7
+			mascara_caminho = maxf(mascara_caminho, clampf(mascara+anel,0.0,1.0))
 			cor = cor.lerp(Color(1.05,0.82,0.58), clampf(mascara+anel,0.0,0.85))
+	cor.a = mascara_caminho
 	return cor
+
+
+var terreno_mats := {}
+func _material_terreno(t: Dictionary) -> ShaderMaterial:
+	# Terreno PBR com mistura (splat) em shader: textura do territorio +
+	# rocha nas encostas + areia na praia + terra nos caminhos, com normal
+	# maps, roughness e detalhe em duas escalas p/ nao repetir.
+	if terreno_mats.has(t.nome): return terreno_mats[t.nome]
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode diffuse_burley, specular_schlick_ggx;
+uniform sampler2D tex_base : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D tex_base_nor : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D tex_rocha : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D tex_rocha_nor : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D tex_areia : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D tex_terra : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float escala = 0.085;
+varying vec3 wp;
+varying vec3 wn;
+varying vec4 vcor;
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+float ruido(vec2 p){ vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
+void vertex(){ wp = (MODEL_MATRIX * vec4(VERTEX,1.0)).xyz; wn = normalize((MODEL_MATRIX * vec4(NORMAL,0.0)).xyz); vcor = COLOR; }
+void fragment(){
+	vec2 uv = wp.xz * escala;
+	vec2 uv2 = wp.xz * escala * 0.173 + 37.7;
+	float macro = ruido(wp.xz*0.008) * 0.6 + ruido(wp.xz*0.035) * 0.4;
+	vec3 base = texture(tex_base, uv).rgb * mix(0.88, 1.10, macro);
+	float detalhe = dot(texture(tex_base, uv2).rgb, vec3(0.333));
+	base *= mix(0.86, 1.16, detalhe);
+	vec3 rocha = texture(tex_rocha, uv*1.35).rgb;
+	vec3 areia = texture(tex_areia, uv*1.2).rgb;
+	vec3 terra = texture(tex_terra, uv*1.15).rgb;
+	float inclin = clamp(1.0 - wn.y, 0.0, 1.0);
+	float m_rocha = smoothstep(0.10, 0.34, inclin + (macro-0.5)*0.10);
+	float m_areia = smoothstep(2.4, 0.4, wp.y) * (1.0 - m_rocha);
+	float m_terra = clamp(vcor.a, 0.0, 1.0) * (1.0 - m_rocha);
+	vec3 col = base;
+	col = mix(col, areia, m_areia*0.92);
+	col = mix(col, terra, m_terra*0.88);
+	col = mix(col, rocha, m_rocha);
+	col *= tint.rgb * mix(vec3(1.0), vcor.rgb, 0.30);
+	vec3 n_base = texture(tex_base_nor, uv).rgb * 2.0 - 1.0;
+	vec3 n_rocha = texture(tex_rocha_nor, uv*1.35).rgb * 2.0 - 1.0;
+	vec3 n_tan = normalize(mix(n_base, n_rocha, m_rocha));
+	NORMAL_MAP = n_tan * 0.5 + 0.5;
+	NORMAL_MAP_DEPTH = 0.85;
+	ALBEDO = col;
+	ROUGHNESS = mix(0.96, 0.82, m_rocha);
+	SPECULAR = 0.32;
+}
+"""
+	var m := ShaderMaterial.new(); m.shader = sh
+	var nome_base: String = t.chao
+	m.set_shader_parameter("tex_base", tex.get(nome_base, tex.get("grama")))
+	m.set_shader_parameter("tex_base_nor", tex_nor.get(nome_base, tex_nor.get("grama")))
+	m.set_shader_parameter("tex_rocha", tex.get("pedra", tex.get("grama")))
+	m.set_shader_parameter("tex_rocha_nor", tex_nor.get("pedra", tex_nor.get("grama")))
+	m.set_shader_parameter("tex_areia", tex.get("areia", tex.get("grama")))
+	m.set_shader_parameter("tex_terra", tex.get("terra", tex.get("grama")))
+	var tint := Color(1.02,1.0,0.98)
+	match nome_base:
+		"neve": tint = Color(0.99,1.02,1.07)
+		"areia": tint = Color(1.05,0.99,0.88)
+		"obsidiana": tint = Color(1.22,1.04,1.34)
+		"grama": tint = Color(0.68,1.04,0.54)
+		"cristal": tint = Color(1.12,1.02,1.36)
+		"folhas_ambar": tint = Color(1.18,0.82,0.52)
+		"lama": tint = Color(0.72,0.92,0.62)
+	m.set_shader_parameter("tint", tint)
+	terreno_mats[t.nome] = m
+	return m
 
 func _criar_chunk(k: Vector2i) -> Node3D:
 	var raiz := Node3D.new()
@@ -778,27 +980,7 @@ func _criar_chunk(k: Vector2i) -> Node3D:
 	arr[Mesh.ARRAY_TEX_UV] = uvs; arr[Mesh.ARRAY_COLOR] = cores; arr[Mesh.ARRAY_INDEX] = idx
 	var mesh := ArrayMesh.new(); mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	var mi := MeshInstance3D.new(); mi.mesh = mesh
-	var m := StandardMaterial3D.new()
-	if tex.has(t.chao): m.albedo_texture = tex[t.chao]
-	# TINTS CORRIGIDOS: textura de areia/neve e quase branca; tint >1 estourava
-	# p/ branco e a nevoa/ambiente azulados tingiam de ciano. Agora areia e
-	# dourada (canal azul bem menor) e neve e branco-azulado suave.
-	var tint := Color(1.06,1.04,1.0)
-	match t.chao:
-		"neve": tint = Color(0.97,1.01,1.05)
-		"areia": tint = Color(1.04,0.96,0.80)
-		"obsidiana": tint = Color(1.18,1.02,1.28)
-		"grama": tint = Color(0.88,0.97,0.85)
-		"cristal": tint = Color(1.08,1.0,1.30)
-		"folhas_ambar": tint = Color(1.10,0.96,0.80)
-		"lama": tint = Color(1.05,1.08,0.92)
-	m.albedo_color = tint
-	m.vertex_color_use_as_albedo = true
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.roughness = 0.97
-	m.metallic = 0.0
-	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	mi.material_override = m
+	mi.material_override = _material_terreno(t)
 	raiz.add_child(mi)
 	var sb := StaticBody3D.new()
 	var cs := CollisionShape3D.new(); var hs := HeightMapShape3D.new()
@@ -833,7 +1015,7 @@ func _mesh_tufo_grama() -> ArrayMesh:
 
 func _material_grama(t: Dictionary) -> ShaderMaterial:
 	if grama_mats.has(t.nome): return grama_mats[t.nome]
-	var base := Color(0.18,0.44,0.15); var ponta := Color(0.58,0.88,0.36)
+	var base := Color(0.10,0.32,0.10); var ponta := Color(0.42,0.72,0.26)
 	match t.nome:
 		"Floresta Âmbar": base = Color(0.42,0.24,0.06); ponta = Color(0.98,0.66,0.22)
 		"Pântano das Brumas": base = Color(0.10,0.22,0.13); ponta = Color(0.38,0.58,0.34)
@@ -843,7 +1025,7 @@ func _material_grama(t: Dictionary) -> ShaderMaterial:
 		"Terras de Obsidiana": base = Color(0.16,0.10,0.22); ponta = Color(0.48,0.30,0.62)
 		"Arquipélago Flutuante de Zephyrn": base = Color(0.08,0.34,0.26); ponta = Color(0.36,0.90,0.70)
 	var sh := Shader.new()
-	sh.code = "shader_type spatial;\nrender_mode cull_disabled, diffuse_lambert, specular_disabled;\nuniform vec4 cor_base : source_color;\nuniform vec4 cor_ponta : source_color;\nuniform float vento = 1.0;\nvarying float alt;\nvoid vertex(){ alt = UV.y; vec4 w = MODEL_MATRIX * vec4(VERTEX,1.0); float bal = sin(TIME*1.9 + w.x*0.32 + w.z*0.26) * 0.16 * vento; VERTEX.x += bal*alt*alt; VERTEX.z += cos(TIME*1.35 + w.x*0.21) * 0.09 * vento * alt*alt; }\nvoid fragment(){ ALBEDO = mix(cor_base.rgb, cor_ponta.rgb, alt); ROUGHNESS = 1.0; }"
+	sh.code = "shader_type spatial;\nrender_mode cull_disabled, diffuse_burley, specular_disabled;\nuniform vec4 cor_base : source_color;\nuniform vec4 cor_ponta : source_color;\nuniform float vento = 1.0;\nvarying float alt;\nvoid vertex(){ alt = UV.y; vec4 w = MODEL_MATRIX * vec4(VERTEX,1.0); float bal = sin(TIME*1.9 + w.x*0.32 + w.z*0.26) * 0.16 * vento; VERTEX.x += bal*alt*alt; VERTEX.z += cos(TIME*1.35 + w.x*0.21) * 0.09 * vento * alt*alt; }\nvoid fragment(){ ALBEDO = mix(cor_base.rgb, cor_ponta.rgb, alt); ROUGHNESS = 0.92; BACKLIGHT = cor_ponta.rgb * 0.55; }"
 	var m := ShaderMaterial.new(); m.shader = sh
 	m.set_shader_parameter("cor_base", base)
 	m.set_shader_parameter("cor_ponta", ponta)
@@ -870,7 +1052,7 @@ func _povoar_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) ->
 		if _dist_cidade_mais_perto(Vector2(x,z)) < 132.0: continue
 		_criar_arvore(raiz, Vector3(x-(origem.x+CHUNK/2),h-0.15,z-(origem.y+CHUNK/2)), t, r)
 	# grama alta em tufos (MultiMesh, 1 draw call por chunk) balancando no shader
-	var qtd_grama: int = [50,190,380,640][int(gfx.vegetacao)]
+	var qtd_grama: int = [90,340,720,1200][int(gfx.vegetacao)]
 	if t.nome in ["Deserto de Vidro","Tundra de Gelo Azul","Terras de Obsidiana"]: qtd_grama = int(qtd_grama*0.38)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -945,6 +1127,8 @@ func _povoar_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) ->
 			esfera(raiz, local+Vector3(0,0.75,0), r.randf_range(0.9,1.5), folha_mat, Vector3(1.2,0.78,1.2))
 			esfera(raiz, local+Vector3(0.7,0.55,0.3), r.randf_range(0.55,0.9), folha_mat, Vector3(1.1,0.75,1.1))
 			esfera(raiz, local+Vector3(-0.65,0.6,-0.25), r.randf_range(0.5,0.85), folha_mat, Vector3(1.1,0.75,1.1))
+		elif modelos.has("rock_07") and r.randf() < 0.5:
+			_instanciar_modelo("rock_07", raiz, local+Vector3(0,-0.15,0), r.randf_range(3.0,6.5), r.randf()*TAU)
 		else:
 			var pedra_mat := material("pedra", Color(0.85,0.86,0.9).lerp(Color(1.1,1.02,0.92), r.randf()))
 			var rocha := esfera(raiz, local+Vector3(0,0.45,0), r.randf_range(0.8,2.1), pedra_mat, Vector3(1.15,0.72,1))
@@ -979,6 +1163,28 @@ func _criar_cacto(raiz: Node3D, local: Vector3, r: RandomNumberGenerator) -> voi
 	esfera(raiz, local+Vector3(0,alt+0.38,0), 0.2, material_cor(Color(1,0.5,0.55),0.7))
 
 func _criar_arvore(raiz: Node3D, local: Vector3, t: Dictionary, r: RandomNumberGenerator) -> void:
+	# arvore fotografica CC0 (glTF) nos territorios adequados; fallback procedural
+	var id_modelo := ""
+	if t.nome in ["Tundra de Gelo Azul","Vale dos Cristais"]: id_modelo = "fir_sapling"
+	elif t.nome in ["Reino de Aethelgard","Floresta Âmbar","Arquipélago Flutuante de Zephyrn"]: id_modelo = "island_tree_02"
+	# modelos densos: so uma fracao das arvores (perto de cidades/qualidade alta)
+	var chance_modelo: float = [0.0,0.10,0.22,0.38][int(gfx.arvores)]
+	if id_modelo != "" and modelos.has(id_modelo) and r.randf() < chance_modelo:
+		var esc_m := r.randf_range(6.5,9.5) if id_modelo == "fir_sapling" else r.randf_range(2.9,4.1)
+		var inst := _instanciar_modelo(id_modelo, raiz, local, esc_m, r.randf()*TAU)
+		if inst:
+			if t.nome == "Floresta Âmbar":
+				for filho in inst.find_children("*", "MeshInstance3D", true, false):
+					var mi_f := filho as MeshInstance3D
+					if mi_f.mesh and mi_f.mesh.get_surface_count() > 0:
+						var mat_f = mi_f.get_surface_override_material(0)
+						if mat_f == null: mat_f = mi_f.mesh.surface_get_material(0)
+						if mat_f is StandardMaterial3D:
+							var dup := (mat_f as StandardMaterial3D).duplicate() as StandardMaterial3D
+							dup.albedo_color = Color(1.25,0.72,0.38)
+							mi_f.set_surface_override_material(0, dup)
+			colisao_caixa(raiz, local+Vector3(0,2.6,0), Vector3(1.2,5.2,1.2))
+			return
 	var arv := Node3D.new(); arv.position = local; arv.rotation.y = r.randf()*TAU
 	var escala := r.randf_range(1.05,1.95)
 	arv.scale = Vector3.ONE*escala
@@ -1064,7 +1270,10 @@ func _criar_barril(pai: Node, pos: Vector3) -> RigidBody3D:
 	var rb := RigidBody3D.new(); rb.position = pos; rb.mass = 8
 	var cs := CollisionShape3D.new(); var sh := CylinderShape3D.new(); sh.radius = 0.55; sh.height = 1.25
 	cs.shape = sh; rb.add_child(cs)
-	cilindro(rb, Vector3.ZERO, 0.55, 1.25, material("madeira"))
+	if modelos.has("wooden_barrels_01"):
+		_instanciar_modelo("wooden_barrels_01", rb, Vector3(0,-0.62,0), 1.35, randf()*TAU)
+	else:
+		cilindro(rb, Vector3.ZERO, 0.55, 1.25, material("madeira"))
 	rb.set_meta("quebravel", true); rb.set_meta("hp", 20.0)
 	pai.add_child(rb)
 	return rb
@@ -1181,8 +1390,11 @@ func _criar_cidade(c: Dictionary) -> Node3D:
 	for i in 10:
 		var ang5 := r.randf()*TAU
 		var pos_caixa := Vector3(cos(ang5)*r.randf_range(48,58),0,sin(ang5)*r.randf_range(42,52))
-		var cx := caixa(raiz, pos_caixa+Vector3(0,0.85,0), Vector3(1.7,1.7,1.7), material("madeira"))
-		cx.rotation.y = r.randf()*TAU
+		if modelos.has("wooden_crate_01") and i % 2 == 0:
+			_instanciar_modelo("wooden_crate_01", raiz, pos_caixa, 4.4, r.randf()*TAU)
+		else:
+			var cx := caixa(raiz, pos_caixa+Vector3(0,0.85,0), Vector3(1.7,1.7,1.7), material("madeira"))
+			cx.rotation.y = r.randf()*TAU
 		if i % 3 == 0:
 			var cx2 := caixa(raiz, pos_caixa+Vector3(0.3,2.4,0.2), Vector3(1.25,1.25,1.25), material("madeira_escura"))
 			cx2.rotation.y = r.randf()*TAU
@@ -1205,6 +1417,15 @@ func _criar_cidade(c: Dictionary) -> Node3D:
 		cone(raiz, pos+Vector3(-1.7,6.85,0), 0.72, 0.7, material("madeira_escura"), 4).rotation.y = PI/4
 		var luz := OmniLight3D.new(); luz.light_color = Color(1,0.76,0.44); luz.light_energy = 1.05; luz.omni_range = 19
 		luz.position = pos+Vector3(-1.7,6.05,0); raiz.add_child(luz)
+	# arvores reais emoldurando a praca (hero props CC0)
+	var id_arvore_cidade := "fir_sapling" if c.cont == 1 else "island_tree_02"
+	if modelos.has(id_arvore_cidade) and c.cont != 2:
+		for i in 7:
+			var ang_a := TAU*float(i)/7.0 + 0.31
+			var pos_a := Vector3(cos(ang_a)*57,0,sin(ang_a)*57*0.86)
+			var esc_a := 8.6 if id_arvore_cidade == "fir_sapling" else 4.3
+			_instanciar_modelo(id_arvore_cidade, raiz, pos_a, esc_a * r.randf_range(0.85,1.15), r.randf()*TAU)
+			cilindro_taper(raiz, pos_a+Vector3(0,0.55,0), 2.6, 3.1, 1.1, material("pedra"), 14)
 	_criar_npc(raiz, Vector3(10,0.35,9), cont.rainha if c.capital else "Guarda da Vila", cont.cor)
 	_criar_npc(raiz, Vector3(-13,0.35,11), "Ferreiro(a) — Forja [F]", Color(1,0.6,0.25))
 	_criar_npc(raiz, Vector3(17,0.35,-11), "Mercador(a)", Color(0.5,0.9,0.6))
@@ -1290,6 +1511,8 @@ func _criar_casa(raiz: Node3D, pos: Vector3, cont: Dictionary, r: RandomNumberGe
 	fumaca.process_material = fppm
 	var fquad := QuadMesh.new(); fquad.size = Vector2(1.15,1.15)
 	var fquad_mat := material_cor(Color(0.92,0.93,0.96),0,0.30).duplicate() as StandardMaterial3D
+	fquad_mat.albedo_texture = textura_suave
+	fquad_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	fquad_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	fquad.material = fquad_mat
 	fumaca.draw_pass_1 = fquad
@@ -1369,7 +1592,21 @@ func _criar_npc(pai: Node3D, pos: Vector3, nome: String, cor: Color) -> Node3D:
 	npc.rotation.y = atan2(-pos.x, -pos.z) if pos.length() > 2.0 else 0.0
 	pai.add_child(npc)
 	var arma_tipo := "Cajado" if nome.contains("Curandeiro") else ("Espada" if nome.contains("Guarda") or nome.contains("Capitão") else "Lâminas")
-	var refs := _montar_humanoide(npc, cor, cor.lightened(0.45), arma_tipo, false)
+	var refs := {}
+	if modelos.has("cavaleiro"):
+		var inst_n: Node3D = (modelos["cavaleiro"] as PackedScene).instantiate()
+		inst_n.scale = Vector3.ONE * 0.95
+		inst_n.rotation.y = PI
+		npc.add_child(inst_n)
+		_tingir_modelo(inst_n, cor)
+		var aps_n := inst_n.find_children("*", "AnimationPlayer", true, false)
+		if not aps_n.is_empty():
+			var ap_n := aps_n[0] as AnimationPlayer
+			if ap_n.has_animation("Idle"):
+				ap_n.get_animation("Idle").loop_mode = Animation.LOOP_LINEAR
+				ap_n.play("Idle")
+	else:
+		refs = _montar_humanoide(npc, cor, cor.lightened(0.45), arma_tipo, false)
 	var rot := Label3D.new(); rot.text = nome; rot.font_size = 38; rot.position.y = 3.35
 	rot.billboard = BaseMaterial3D.BILLBOARD_ENABLED; rot.outline_size = 8
 	rot.modulate = Color(1,0.96,0.85)
@@ -1831,6 +2068,13 @@ func _animar_personagem(delta: float, dir: Vector3) -> void:
 	if dir.length() > 0.1:
 		var alvo_yaw := atan2(dir.x, dir.z)
 		corpo.rotation.y = lerp_angle(corpo.rotation.y, alvo_yaw, clampf(delta*13,0,1))
+	if anim_jogador:
+		var desejada := "Idle"
+		if velocidade > 12.5: desejada = "Run"
+		elif velocidade > 1.2: desejada = "Walk"
+		if desejada != anim_atual and not anim_jogador.current_animation in ["SwordSlash","Roll","Jump","RecieveHit"]:
+			anim_jogador.play(desejada, 0.22); anim_atual = desejada
+		anim_jogador.speed_scale = clampf(velocidade/9.0, 0.75, 1.65) if desejada != "Idle" else 1.0
 	anim_fase += delta * (2.2 + velocidade*0.92)
 	var bal := sin(anim_fase)
 	var amp := clampf(velocidade/11.0, 0.0, 1.35)
@@ -2077,6 +2321,12 @@ func _usar_ex() -> void:
 	_banner("✦ EX — " + classe_atual + " ✦")
 
 func _animar_ataque() -> void:
+	if anim_jogador and anim_jogador.has_animation("SwordSlash"):
+		anim_jogador.speed_scale = 1.55
+		anim_jogador.play("SwordSlash", 0.06)
+		anim_atual = ""
+		_trilha_arma()
+		return
 	if braco_dir == null: return
 	var tw := create_tween()
 	braco_dir.rotation.x = -2.55
@@ -2131,7 +2381,7 @@ func _efeito(pos: Vector3, cor: Color, qtd: int, vel: float, vida := 0.75) -> vo
 	ppm.initial_velocity_min = vel*0.45; ppm.initial_velocity_max = vel*1.15
 	ppm.gravity = Vector3(0,-8.5,0)
 	ppm.damping_min = 1.2; ppm.damping_max = 2.6
-	ppm.scale_min = 0.10; ppm.scale_max = 0.34
+	ppm.scale_min = 0.55; ppm.scale_max = 1.25
 	ppm.angular_velocity_min = -320; ppm.angular_velocity_max = 320
 	ppm.color = cor
 	var grad := Gradient.new()
@@ -2140,8 +2390,13 @@ func _efeito(pos: Vector3, cor: Color, qtd: int, vel: float, vida := 0.75) -> vo
 	var gt := GradientTexture1D.new(); gt.gradient = grad
 	ppm.color_ramp = gt
 	p.process_material = ppm
-	var quad := QuadMesh.new(); quad.size = Vector2(0.42,0.42)
+	var quad := QuadMesh.new(); quad.size = Vector2(0.30,0.30)
 	var quad_mat_efeito := material_cor(cor, 2.3, 0.95).duplicate() as StandardMaterial3D
+	quad_mat_efeito.albedo_texture = textura_suave
+	quad_mat_efeito.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	quad_mat_efeito.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	quad_mat_efeito.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	quad_mat_efeito.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	quad_mat_efeito.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	quad.material = quad_mat_efeito
 	p.draw_pass_1 = quad
@@ -2882,6 +3137,10 @@ func _aplicar_qualidade() -> void:
 		env.adjustment_saturation = 1.13
 		env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY if int(gfx.reflexos) > 0 else Environment.REFLECTION_SOURCE_DISABLED
 		env.ambient_light_energy = [0.30,0.45,0.58,0.70][int(gfx.iluminacao)]
+		env.ssao_enabled = int(gfx.iluminacao) >= 1 and str(ProjectSettings.get_setting("rendering/renderer/rendering_method")) == "forward_plus"
+		env.ssao_intensity = [0.0,0.8,1.15,1.5][int(gfx.iluminacao)]
+		env.ssil_enabled = int(gfx.iluminacao) >= 2 and str(ProjectSettings.get_setting("rendering/renderer/rendering_method")) == "forward_plus"
+		env.volumetric_fog_enabled = int(gfx.iluminacao) >= 1 and str(ProjectSettings.get_setting("rendering/renderer/rendering_method")) == "forward_plus"
 		fog_base = [0.00085,0.00042,0.00026,0.00015][int(gfx.visao)] * (1.7 if bool(gfx.dof) else 1.0)
 		env.fog_density = fog_base
 	if camera:
@@ -2905,8 +3164,9 @@ func _aplicar_qualidade() -> void:
 	for chave in mat_cache:
 		var m: StandardMaterial3D = mat_cache[chave]
 		m.texture_filter = filtro
-		m.uv1_scale = Vector3.ONE * [1.6,3.0,4.6,6.5][int(gfx.texturas)]
-		m.metallic = [0.0,0.04,0.1,0.18][int(gfx.reflexos)]
+		if m.albedo_texture != null:
+			m.uv1_scale = Vector3.ONE * [0.30,0.42,0.55,0.70][int(gfx.texturas)]
+		m.metallic_specular = [0.18,0.42,0.62,0.85][int(gfx.reflexos)]
 	# nuvens: quantidade visivel conforme a aba de graficos
 	if nuvens:
 		var frac: float = [0.0,0.45,0.8,1.0][int(gfx.nuvens)]
@@ -2964,7 +3224,7 @@ func _atualizar_sol_clima(delta: float) -> void:
 		env.fog_light_color = fog_cor.lerp(Color(0.10,0.14,0.24), noite*0.85)
 		env.fog_density = lerpf(env.fog_density, fog_base*fog_mult, clampf(delta*1.6,0,1))
 		env.ambient_light_energy = [0.30,0.45,0.58,0.70][int(gfx.iluminacao)] * lerpf(0.42,1.0,dia_fator)
-		if env.sky:
+		if env.sky and env.sky.sky_material is ProceduralSkyMaterial:
 			var sm: ProceduralSkyMaterial = env.sky.sky_material
 			sm.sky_top_color = ceu_topo.lerp(Color(0.015,0.04,0.13), noite)
 			var por_do_sol := clampf(1.0-absf(altura_sol),0,1)
@@ -3033,7 +3293,7 @@ func _atualizar_sol_clima(delta: float) -> void:
 			tinta = tinta.lerp(Color(0.30,0.36,0.52), 0.75)
 		for m in nuvens_mats:
 			var base: Color = m.get_meta("base")
-			m.albedo_color = Color(base.r*tinta.r, base.g*tinta.g, base.b*tinta.b, base.a)
+			(m as ShaderMaterial).set_shader_parameter("cor", Color(base.r*tinta.r, base.g*tinta.g, base.b*tinta.b, base.a))
 
 func _salvar_jogo() -> void:
 	var cfg := ConfigFile.new()
