@@ -10,12 +10,17 @@ Dependências: apenas a biblioteca padrão do Python + Pillow
 (no CI iPhone o Pillow é instalado num venv antes de rodar este script).
 
 O repositório só guarda texto: este script baixa os binários de URLs
-públicas da Poly Haven (licença CC0) e gera:
+públicas da Poly Haven (licença CC0) e gera (nível "ultra realista"):
 
-    assets/texturas/<nome>.jpg         albedo  (máx. 1024 px)
-    assets/texturas/<nome>_nor.jpg     normal OpenGL (máx. 512 px)
-    assets/texturas/<nome>_rough.jpg   roughness     (máx. 512 px)
+    assets/texturas/<nome>.jpg         albedo 2k     (2048 px)
+    assets/texturas/<nome>_nor.jpg     normal OpenGL (1024 px)
+    assets/texturas/<nome>_rough.jpg   roughness     (1024 px)
+    assets/texturas/<nome>_alt.jpg     altura/disp.  (1024 px, se existir)
+    assets/texturas/<nome>_ao.jpg      oclusão amb.  (512 px, se existir)
     assets/modelos/<id>/<id>_1k.gltf   + .bin + textures/ (máx. 512 px)
+    assets/modelos/<id>.glb            modelo decimado p/ celular
+    assets/modelos/cavaleiro.gltf      personagem Quaternius CC0
+    assets/modelos/monstro_<nome>.glb  monstros Quaternius CC0 animados
     assets/ceu/ceu_dia.hdr             HDRI 2k do céu diurno
 
 Fontes e créditos: ver CREDITOS-ASSETS.md.
@@ -33,20 +38,28 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 USER_AGENT = "Aetheria3D-assets/1.0 (Godot 4.4; Poly Haven CC0)"
 TIMEOUT = 120
 TENTATIVAS = 3
 
 # ---------------------------------------------------------------------------
-# Texturas PBR 1k: nome no jogo -> id na Poly Haven.
+# Texturas PBR: nome no jogo -> id na Poly Haven.
 # URL padrão fixa:
-#   https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/<id>/<id>_<mapa>_1k.jpg
-# com <mapa> em diff / nor_gl / rough. Exceção confirmada na API em
-# 2026-12-17: forest_leaves_02 usa "_diffuse_" em vez de "_diff_"; por isso
-# o diffuse tenta os dois sufixos. Se as URLs fixas falharem, o script
-# consulta https://api.polyhaven.com/files/<id> como fallback.
+#   https://dl.polyhaven.org/file/ph-assets/Textures/jpg/<res>/<id>/<id>_<mapa>_<res>.jpg
+# com <mapa> em diff / nor_gl / rough / disp / ao (nomes conferidos na API
+# files/<id> em 2026-12-17: todos os ids abaixo têm Diffuse, nor_gl, Rough,
+# Displacement e AO em 1k e 2k). Exceção: forest_leaves_02 usa "_diffuse_"
+# em vez de "_diff_"; por isso o diffuse tenta os dois sufixos. Se as URLs
+# fixas falharem, o script consulta https://api.polyhaven.com/files/<id>
+# como fallback. O albedo vem em 2k; os demais mapas vêm em 1k (que já é o
+# tamanho final deles), para não baixar ~5 MB por mapa à toa.
+#
+# "agua" NÃO entra aqui de propósito: a Poly Haven não tem textura de água
+# (conferido no catálogo em 2026-12-17); o jogo mantém a agua.png
+# procedural + shader. Se um dia entrar um agua.jpg, ele passa a ter
+# prioridade sobre o .png no carregamento.
 # ---------------------------------------------------------------------------
 TEXTURAS = {
     "grama": "leafy_grass",
@@ -66,13 +79,26 @@ TEXTURAS = {
     "telha_vermelha": "clay_roof_tiles",
     "telha_azul": "grey_roof_tiles",
     "telha_dourada": "clay_roof_tiles_02",
+    # Novos (ultra): nomes que antes só existiam como .png procedural.
+    # Como o jogo tenta .jpg antes de .png, estes passam a valer sozinhos.
+    "obsidiana": "dark_rock",               # rocha quase preta (pedra=dark_rock_02)
+    "cristal": "marble_01",                 # mármore claro; o tint do jogo dá a cor
+    "folhagem_verde": "forest_leaves_03",   # folhas (verdejadas no pós-processo)
+    "folhagem_ambar": "dry_decay_leaves",   # folhas secas âmbar
+    "folhagem_neve": "winter_leaves",       # folhas de inverno (clareadas)
+    "folhagem_pantano": "brown_mud_leaves_01",  # folhas na lama
 }
 
-# (sufixo do arquivo de saída, mapa na API, sufixos candidatos na URL, px máx, qualidade JPG)
+# (sufixo de saída, mapa na API, sufixos candidatos na URL, resolução da
+#  fonte, px máx de saída, qualidade JPG, opcional?)
+# _alt (Displacement) e _ao (AO) são opcionais: se um id não tiver o mapa,
+# o script avisa e segue sem ele, em vez de derrubar o build inteiro.
 MAPAS = [
-    ("", "Diffuse", ("diff", "diffuse"), 1024, 85),
-    ("_nor", "nor_gl", ("nor_gl",), 512, 90),
-    ("_rough", "Rough", ("rough",), 512, 85),
+    ("", "Diffuse", ("diff", "diffuse"), "2k", 2048, 88, False),
+    ("_nor", "nor_gl", ("nor_gl",), "1k", 1024, 92, False),
+    ("_rough", "Rough", ("rough",), "1k", 1024, 85, False),
+    ("_alt", "Displacement", ("disp",), "1k", 1024, 88, True),
+    ("_ao", "AO", ("ao",), "1k", 512, 85, True),
 ]
 
 # ---------------------------------------------------------------------------
@@ -108,7 +134,7 @@ HDRI_URL = (
 
 API_FILES = "https://api.polyhaven.com/files/{id}"
 TEXTURA_URL = (
-    "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/{id}/{id}_{mapa}_1k.jpg"
+    "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/{res}/{id}/{id}_{mapa}_{res}.jpg"
 )
 
 
@@ -142,22 +168,88 @@ def gravar_atomico(destino: Path, dados: bytes) -> None:
     tmp.replace(destino)
 
 
-def imagem_valida(caminho: Path, px_max: int) -> bool:
+def imagem_valida(caminho: Path, px_max: int, exato: bool = False) -> bool:
+    """exato=True exige o lado maior == px_max: é o que faz um albedo antigo
+    de 1024 px ser rebaixado quando o alvo vira 2048 (sem isso, o arquivo
+    velho "válido" bloquearia o upgrade para sempre)."""
     try:
         with Image.open(caminho) as img:
             img.verify()
         with Image.open(caminho) as img:
-            return max(img.size) <= px_max and caminho.stat().st_size > 0
+            lado = max(img.size)
+            tamanho_ok = lado == px_max if exato else lado <= px_max
+            return tamanho_ok and caminho.stat().st_size > 0
     except Exception:
         return False
 
 
-def otimizar_imagem(dados: bytes, px_max: int, qualidade: int = 85) -> bytes:
-    """Redimensiona para no máximo px_max (sem ampliar) e salva como JPG."""
+# ---------------------------------------------------------------------------
+# Pós-processamento de cor do albedo (só o diffuse, nunca normal/rough/etc.)
+#
+# As fotos da Poly Haven são fiéis, mas nem sempre batem com o bioma:
+# - neve (snow_02) tem média RGB ~ (165,165,167): cinza, não branca.
+#   Dessaturamos, levantamos com gama e misturamos branco -> média ~228,
+#   mantendo o relevo (que vem do normal/rough). Branco de verdade.
+# - grama (leafy_grass) tem média ~ (151,131,89): palha seca amarelada.
+#   Giramos o matiz amarelo/marrom p/ verde natural e contemos a
+#   saturação p/ não virar verde neon -> média ~ (97,143,69).
+# - folhagem_verde/pantano: folhas no chão são marrons; mesmo giro de
+#   matiz (pântano mais fraco, p/ continuar lama-oliva).
+# - folhagem_neve: clareia/dessatura como neve, mais leve (folha gelada).
+# - cristal (marble_01 bege): dessatura/clareia p/ virar base neutra; a
+#   cor violeta/ciano vem do tint do material no jogo.
+# ---------------------------------------------------------------------------
+def _verdejar(img: Image.Image, forca: float = 1.0, brilho: float = 0.94) -> Image.Image:
+    h, s, v = img.convert("HSV").split()
+    lut_h = []
+    for b in range(256):
+        deg = b * 360 / 255
+        if deg < 15:
+            novo = deg
+        elif deg < 75:      # amarelo/marrom seco -> verde natural
+            novo = 80 + (deg - 15) * (40 / 60)
+        elif deg < 170:     # verde existente -> comprime p/ faixa natural
+            novo = 120 + (deg - 75) * (25 / 95)
+        else:
+            novo = deg
+        lut_h.append(round((deg + (novo - deg) * forca) * 255 / 360) % 256)
+    # Saturação: sobe um pouco, mas com teto macio (nada de neon).
+    lut_s = [min(255, round(x * 1.25)) if x < 170 else round(170 + (x - 170) * 0.5)
+             for x in range(256)]
+    lut_v = [min(255, round(x * brilho)) for x in range(256)]
+    return Image.merge("HSV", (h.point(lut_h), s.point(lut_s), v.point(lut_v))).convert("RGB")
+
+
+def _clarear(img: Image.Image, gama: float, dessat: float, branco: float) -> Image.Image:
+    img = Image.blend(img, ImageOps.grayscale(img).convert("RGB"), dessat)
+    lut = [min(252, round(255 * (x / 255) ** gama)) for x in range(256)]
+    img = img.point(lut * 3)
+    if branco > 0:
+        img = Image.blend(img, Image.new("RGB", img.size, (255, 255, 255)), branco)
+    return img
+
+
+POS_PROCESSO = {
+    "neve": lambda img: _clarear(img, gama=0.50, dessat=0.85, branco=0.35),
+    "grama": lambda img: _verdejar(img, forca=1.0),
+    "folhagem_verde": lambda img: _verdejar(img, forca=0.9, brilho=1.15),
+    "folhagem_pantano": lambda img: _verdejar(img, forca=0.55, brilho=1.0),
+    "folhagem_neve": lambda img: _clarear(img, gama=0.50, dessat=0.80, branco=0.25),
+    "cristal": lambda img: _clarear(img, gama=0.70, dessat=0.75, branco=0.10),
+}
+
+
+def otimizar_imagem(dados: bytes, px_max: int, qualidade: int = 85,
+                    nome: str = "", sufixo_saida: str = "") -> bytes:
+    """Redimensiona para no máximo px_max (sem ampliar), aplica o
+    pós-processamento de cor se for o albedo de um nome conhecido e
+    salva como JPG."""
     with Image.open(io.BytesIO(dados)) as img:
         img = img.convert("RGB")
         if max(img.size) > px_max:
             img.thumbnail((px_max, px_max), Image.LANCZOS)
+        if sufixo_saida == "" and nome in POS_PROCESSO:
+            img = POS_PROCESSO[nome](img)
         saida = io.BytesIO()
         img.save(saida, "JPEG", quality=qualidade, optimize=True)
         return saida.getvalue()
@@ -185,30 +277,37 @@ def api_files(asset_id: str) -> dict:
 # Texturas PBR
 # ---------------------------------------------------------------------------
 def baixar_mapa(nome: str, asset_id: str, sufixo_saida: str, mapa_api: str,
-                sufixos_url: tuple[str, ...], px_max: int, qualidade: int,
-                pasta: Path, force: bool) -> tuple[Path, str]:
+                sufixos_url: tuple[str, ...], resolucao: str, px_max: int,
+                qualidade: int, opcional: bool,
+                pasta: Path, force: bool) -> tuple[Path, str] | None:
     destino = pasta / f"{nome}{sufixo_saida}.jpg"
-    if not force and destino.exists() and imagem_valida(destino, px_max):
+    if not force and destino.exists() and imagem_valida(destino, px_max, exato=True):
         return destino, "já existia"
 
     erros: list[str] = []
     for sufixo in sufixos_url:
-        url = TEXTURA_URL.format(id=asset_id, mapa=sufixo)
+        url = TEXTURA_URL.format(id=asset_id, mapa=sufixo, res=resolucao)
         try:
             dados = baixar_bytes(url)
-            gravar_atomico(destino, otimizar_imagem(dados, px_max, qualidade))
+            gravar_atomico(destino, otimizar_imagem(dados, px_max, qualidade,
+                                                    nome, sufixo_saida))
             return destino, url
         except Exception as e:  # tenta o próximo sufixo / fallback da API
             erros.append(f"{url} -> {e}")
 
     # Fallback: descobre a URL real pela API da Poly Haven.
     try:
-        info = api_files(asset_id)[mapa_api]["1k"]["jpg"]
+        info = api_files(asset_id)[mapa_api][resolucao]["jpg"]
         dados = baixar_bytes(info["url"])
-        gravar_atomico(destino, otimizar_imagem(dados, px_max, qualidade))
+        gravar_atomico(destino, otimizar_imagem(dados, px_max, qualidade,
+                                                nome, sufixo_saida))
         return destino, info["url"] + " (via API)"
     except Exception as e:
         erros.append(f"API files/{asset_id} [{mapa_api}] -> {e}")
+    if opcional:  # _alt/_ao ausentes não derrubam o build
+        print(f"  aviso: {nome}{sufixo_saida}.jpg ({asset_id}) não existe; "
+              f"seguindo sem ele", file=sys.stderr)
+        return None
     raise RuntimeError(f"{nome}{sufixo_saida}.jpg ({asset_id}): " + "; ".join(erros))
 
 
@@ -225,12 +324,15 @@ def baixar_texturas(raiz: Path, force: bool) -> list[Path]:
     with ThreadPoolExecutor(max_workers=6) as pool:
         futuros = {
             pool.submit(baixar_mapa, nome, asset_id, sufixo, mapa_api, sufixos,
-                        px, q, pasta, force): f"{nome}{sufixo}.jpg"
-            for nome, asset_id, sufixo, mapa_api, sufixos, px, q in tarefas
+                        res, px, q, opcional, pasta, force): f"{nome}{sufixo}.jpg"
+            for nome, asset_id, sufixo, mapa_api, sufixos, res, px, q, opcional in tarefas
         }
         for fut in as_completed(futuros):
             try:
-                caminho, origem = fut.result()
+                resultado = fut.result()
+                if resultado is None:  # mapa opcional ausente
+                    continue
+                caminho, origem = resultado
                 gerados.append(caminho)
                 print(f"  textura {caminho.name:<28} {caminho.stat().st_size:>9} bytes  {origem}")
             except Exception as e:
@@ -348,6 +450,53 @@ def baixar_cavaleiro(raiz: Path, force: bool) -> Path:
     return destino
 
 # ---------------------------------------------------------------------------
+# Monstros animados CC0 do Quaternius (Ultimate Monsters), via Poly Pizza
+# (uploads do próprio autor, licença CC0 1.0 conferida na página de cada
+# modelo em 2026-12-17). O download oficial do pack é um Google Drive que
+# estoura cota; a Poly Pizza serve o .glb autocontido (rig + animações +
+# textura embutida) numa URL pública estável. Salvo como .glb (e não
+# .gltf) porque o conteúdo é binário: com extensão .gltf o Godot tentaria
+# importar como JSON e falharia.
+#   nome no jogo -> (URL direta do .glb, página do modelo, nome original)
+MONSTROS = {
+    "dragao": ("https://static.poly.pizza/90ed3740-d8c4-4910-88ce-ac2ed426022d.glb",
+               "https://poly.pizza/m/LlwD0QNUPj", "Dragon Evolved"),
+    "yeti": ("https://static.poly.pizza/7a576374-0dec-4bb4-aa70-24c57e5b52b5.glb",
+             "https://poly.pizza/m/xtMYEVzyw0", "Yeti"),
+    "demonio": ("https://static.poly.pizza/0a6480eb-dec2-4530-ae61-71893f2367a2.glb",
+                "https://poly.pizza/m/IkB63XOPvr", "Demon"),
+    "aranha": ("https://static.poly.pizza/4259fbdb-afb5-4d40-9108-363625dd6b6e.glb",
+               "https://poly.pizza/m/yRYJiAJyiM", "Spider"),
+}
+
+
+def baixar_monstros(raiz: Path, force: bool) -> list[Path]:
+    import struct
+
+    gerados: list[Path] = []
+    for nome, (url, _pagina, original) in MONSTROS.items():
+        destino = raiz / "assets" / "modelos" / f"monstro_{nome}.glb"
+        if destino.exists() and not force and destino.stat().st_size > 50000:
+            print(f"  modelo monstro_{nome}.glb ja existia ({destino.stat().st_size} bytes)")
+            gerados.append(destino)
+            continue
+        dados = baixar_bytes(url)
+        if not dados.startswith(b"glTF"):
+            raise RuntimeError(f"monstro_{nome}.glb ({original}) nao parece glB valido")
+        # Confere que veio animado (chunk JSON do glB).
+        tam_json = struct.unpack("<I", dados[12:16])[0]
+        gltf = json.loads(dados[20:20 + tam_json])
+        anims = [a.get("name", "?") for a in gltf.get("animations", [])]
+        if not anims:
+            raise RuntimeError(f"monstro_{nome}.glb ({original}) veio sem animacoes")
+        gravar_atomico(destino, dados)
+        print(f"  modelo monstro_{nome}.glb ({original}, Quaternius CC0) "
+              f"{len(dados)} bytes, {len(anims)} animacoes: {', '.join(anims)}")
+        gerados.append(destino)
+    return gerados
+
+
+# ---------------------------------------------------------------------------
 # Decimacao p/ celular: modelos escaneados da Poly Haven tem 400k-1M de
 # triangulos; geramos <id>.glb leve (trimesh + fast-simplification, que o
 # workflow instala no venv). Sem as libs, mantem o .gltf original.
@@ -413,13 +562,15 @@ def main() -> int:
     raiz = achar_raiz(args.raiz)
     print(f"Baixando assets CC0 da Poly Haven para {raiz / 'assets'}")
 
-    print("Texturas PBR 1k:")
+    print("Texturas PBR ultra (albedo 2k + normal/rough/altura 1k + AO 512):")
     texturas = baixar_texturas(raiz, args.force)
     print("Modelos glTF 1k:")
     modelos = baixar_modelos(raiz, args.force)
     print("Decimando modelos para celular (.glb):")
     modelos = modelos + decimar_modelos(raiz, args.force)
     modelos = modelos + [baixar_cavaleiro(raiz, args.force)]
+    print("Monstros animados Quaternius CC0:")
+    modelos = modelos + baixar_monstros(raiz, args.force)
     print("HDRI do céu:")
     hdri = baixar_hdri(raiz, args.force)
 

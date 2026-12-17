@@ -57,6 +57,8 @@ const PODERES_ARMA := ["Explosão elemental ao acertar","Rastro que queima inimi
 var tex := {}
 var tex_nor := {}
 var tex_rough := {}
+var tex_alt := {}
+var tex_ao := {}
 var modelos := {}
 var mat_cache := {}
 var textura_suave: Texture2D
@@ -91,6 +93,9 @@ var sol: DirectionalLight3D
 var ambiente: WorldEnvironment
 var oceano: MeshInstance3D
 var nuvens: Node3D
+var marcos: Node3D
+var dragao: Node3D
+var luas: Node3D
 var chuva: GPUParticles3D
 var chunks := {}
 var construcoes := {}
@@ -177,7 +182,9 @@ func _ready() -> void:
 	_criar_ui()
 	_carregar_jogo()
 	_aplicar_classe(classe_atual, false)
-	_teleportar(Vector3(-4200, 0, 940), true)
+	dia = 0.465
+	_teleportar(Vector3(-4200, 0, 972), true)
+	cam_yaw = 0.42; cam_pitch = -0.24; cam_dist = 11.5
 	_atualizar_chunks(true)
 	_mostrar_inicio()
 	if selftest:
@@ -214,6 +221,10 @@ func _carregar_texturas() -> void:
 		if ResourceLoader.exists(pn): tex_nor[n] = load(pn)
 		var pr: String = "res://assets/texturas/" + n + "_rough.jpg"
 		if ResourceLoader.exists(pr): tex_rough[n] = load(pr)
+		var pa: String = "res://assets/texturas/" + n + "_alt.jpg"
+		if ResourceLoader.exists(pa): tex_alt[n] = load(pa)
+		var po: String = "res://assets/texturas/" + n + "_ao.jpg"
+		if ResourceLoader.exists(po): tex_ao[n] = load(po)
 	# modelos 3D CC0 (glTF) — arvores, grama, rochas e props medievais
 	var pcav := "res://assets/modelos/cavaleiro.gltf"
 	if ResourceLoader.exists(pcav): modelos["cavaleiro"] = load(pcav)
@@ -223,6 +234,10 @@ func _carregar_texturas() -> void:
 		if not ResourceLoader.exists(pm):
 			pm = "res://assets/modelos/" + id + "/" + id + "_1k.gltf"
 		if ResourceLoader.exists(pm): modelos[id] = load(pm)
+	for idm in ["monstro_dragao","monstro_yeti","monstro_demonio","monstro_aranha"]:
+		var pmo: String = "res://assets/modelos/" + idm + ".gltf"
+		if not ResourceLoader.exists(pmo): pmo = "res://assets/modelos/" + idm + ".glb"
+		if ResourceLoader.exists(pmo): modelos[idm] = load(pmo)
 	# textura radial suave p/ particulas (sem quadrados duros)
 	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
 	for y in 128:
@@ -252,15 +267,26 @@ func material(nome_tex: String, cor := Color.WHITE, rug := 0.92, emissao := 0.0)
 		# caixas/cilindros grandes como casas, muralhas e troncos
 		m.uv1_triplanar = true
 		m.uv1_world_triplanar = true
-		m.uv1_scale = Vector3(0.42,0.42,0.42)
+		m.uv1_scale = Vector3(0.55,0.55,0.55)
 		m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 		if tex_nor.has(nome_tex):
 			m.normal_enabled = true
 			m.normal_texture = tex_nor[nome_tex]
-			m.normal_scale = 0.85
+			m.normal_scale = 1.15
 		if tex_rough.has(nome_tex):
 			m.roughness_texture = tex_rough[nome_tex]
 			m.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+		if tex_alt.has(nome_tex):
+			m.heightmap_enabled = true
+			m.heightmap_texture = tex_alt[nome_tex]
+			m.heightmap_scale = 0.045
+			m.heightmap_deep_parallax = true
+			m.heightmap_min_layers = 4
+			m.heightmap_max_layers = 16
+		if tex_ao.has(nome_tex):
+			m.ao_enabled = true
+			m.ao_texture = tex_ao[nome_tex]
+			m.ao_light_affect = 0.65
 	m.roughness = rug
 	m.metallic = 0.0
 	m.metallic_specular = 0.42
@@ -323,12 +349,12 @@ func altura_em(x: float, z: float) -> float:
 	base += sin(x*0.021+1.7)*cos(z*0.017-0.6)*1.6
 	base += sin(x*0.11)*cos(z*0.093)*0.32
 	match t.nome:
-		"Tundra de Gelo Azul": base += 16.0 + maxf(0.0, ruido(x*0.5,z*0.5))*22.0
+		"Tundra de Gelo Azul": base += 15.0 + pow(maxf(0.0, ruido(x*0.45,z*0.45)),1.5)*34.0
 		"Vale dos Cristais": base += 10.0 + maxf(0.0, sin(x*0.008)*cos(z*0.009))*7.0
-		"Deserto de Vidro": base += 5.0 + pow(absf(sin(x*0.013+z*0.006)),1.6)*6.5 + sin(z*0.03)*1.1
+		"Deserto de Vidro": base += 4.0 + pow(absf(sin(x*0.011+z*0.005+sin(z*0.004)*2.2)),2.4)*15.0 + pow(absf(sin(z*0.017-x*0.004)),2.0)*5.0
 		"Terras de Obsidiana": base += 12.0 + maxf(0.0, ruido(x*0.4,z*0.4))*18.0
 		"Pântano das Brumas": base = 2.2 + ruido(x,z)*1.2
-		"Floresta Âmbar": base += 6.0
+		"Floresta Âmbar": base += 6.0 + maxf(0.0,ruido(x*0.6,z*0.6))*7.0
 		"Arquipélago Flutuante de Zephyrn": base += 8.0
 	var h := lerpf(-9.0, base, masc)
 	# achata perto de cidades/portos
@@ -363,7 +389,7 @@ func _criar_ambiente() -> void:
 		# ceu fotografico real (HDRI CC0) p/ luz ambiente e reflexos realistas
 		var pano := PanoramaSkyMaterial.new()
 		pano.panorama = load(hdri_path)
-		pano.energy_multiplier = 0.85
+		pano.energy_multiplier = 0.98
 		sky.sky_material = pano
 		sky.process_mode = Sky.PROCESS_MODE_AUTOMATIC
 		sky.radiance_size = Sky.RADIANCE_SIZE_256
@@ -377,26 +403,26 @@ func _criar_ambiente() -> void:
 		sky.sky_material = sm
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 0.42
-	env.ambient_light_energy = 0.62
+	env.ambient_light_sky_contribution = 0.55
+	env.ambient_light_energy = 0.52
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.06
+	env.tonemap_exposure = 1.02
 	env.tonemap_white = 1.15
 	env.adjustment_enabled = true
 	env.adjustment_brightness = 1.0
-	env.adjustment_contrast = 1.045
-	env.adjustment_saturation = 1.13
+	env.adjustment_contrast = 1.10
+	env.adjustment_saturation = 1.10
 	env.glow_enabled = true
-	env.glow_intensity = 0.42
-	env.glow_strength = 0.9
+	env.glow_intensity = 0.65
+	env.glow_strength = 1.15
 	env.glow_bloom = 0.06
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
 	env.fog_light_color = Color(0.78,0.84,0.90)
 	env.fog_light_energy = 0.9
-	env.fog_sun_scatter = 0.28
+	env.fog_sun_scatter = 0.42
 	env.fog_density = fog_base
 	env.fog_sky_affect = 0.32
 	# oclusao ambiente e nevoa volumetrica (renderer Mobile/Forward+);
@@ -425,8 +451,8 @@ func _criar_ambiente() -> void:
 	sol.directional_shadow_split_3 = 0.5
 	sol.shadow_bias = 0.04
 	sol.shadow_normal_bias = 0.7
-	sol.shadow_blur = 1.3
-	sol.light_energy = 1.3
+	sol.shadow_blur = 2.2
+	sol.light_energy = 1.58
 	sol.light_color = Color(1,0.94,0.84)
 	sol.rotation_degrees = Vector3(-52,-35,0)
 	add_child(sol)
@@ -483,6 +509,7 @@ func _criar_ambiente() -> void:
 		grupo.set_meta("idx", i)
 		nuvens.add_child(grupo)
 	_criar_aurora_e_estrelas()
+	_criar_marcos_epicos()
 	# chuva/neve/cinzas/folhas
 	chuva = GPUParticles3D.new()
 	chuva.amount = 900; chuva.lifetime = 1.5; chuva.local_coords = false
@@ -505,6 +532,121 @@ func _criar_ambiente() -> void:
 	var cm2 := CylinderMesh.new(); cm2.top_radius = 1; cm2.bottom_radius = 1; cm2.height = 0.12; cm2.radial_segments = 40
 	indicador.mesh = cm2; indicador.visible = false
 	add_child(indicador)
+
+
+func _cachoeira(pai: Node3D, pos: Vector3, alt: float, larg: float) -> void:
+	var sh := Shader.new()
+	sh.code = "shader_type spatial;\nrender_mode unshaded, blend_mix, depth_draw_never, cull_disabled;\nuniform vec4 cor : source_color = vec4(0.55,0.85,1.0,0.55);\nfloat hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }\nfloat ruido(vec2 p){ vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }\nvoid fragment(){ float fluxo = ruido(vec2(UV.x*9.0, UV.y*3.0 + TIME*0.55)); float fluxo2 = ruido(vec2(UV.x*23.0+7.0, UV.y*6.0 + TIME*0.9)); float a = cor.a * smoothstep(0.0,0.25,UV.x) * smoothstep(1.0,0.75,UV.x) * (0.45+fluxo*0.4+fluxo2*0.35) * smoothstep(1.0,0.82,UV.y); ALBEDO = cor.rgb + fluxo2*0.35; ALPHA = a; }"
+	var m := ShaderMaterial.new(); m.shader = sh
+	for rot in [0.0, PI/2]:
+		var q := MeshInstance3D.new(); var qm := QuadMesh.new()
+		qm.size = Vector2(larg, alt); q.mesh = qm; q.material_override = m
+		q.position = pos; q.rotation.y = rot
+		q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pai.add_child(q)
+
+func _ilha_flutuante(pai: Node3D, pos: Vector3, esc: float, com_castelo: bool) -> void:
+	var ilha := Node3D.new(); ilha.position = pos; ilha.scale = Vector3.ONE*esc
+	pai.add_child(ilha)
+	cone(ilha, Vector3(0,-16,0), 30, 34, material("pedra", Color(0.85,0.82,0.78)), 18).rotation.x = PI
+	cilindro(ilha, Vector3(0,1,0), 30, 3.5, material("grama", Color(0.8,1.05,0.75)))
+	var r := RandomNumberGenerator.new(); r.seed = int(pos.x)
+	for i in 9:
+		var ang := r.randf()*TAU; var d := r.randf_range(10,25)
+		_criar_arvore(ilha, Vector3(cos(ang)*d,2.6,sin(ang)*d), TERRITORIOS[0], r)
+	if com_castelo:
+		var cont: Dictionary = CONTINENTES[0]
+		caixa(ilha, Vector3(0,12,-4), Vector3(26,20,20), material(cont.parede, Color(1.08,1.05,1.0)))
+		for sx in [-1,1]:
+			cilindro_taper(ilha, Vector3(sx*15,18,-4), 4.6, 5.6, 36, material(cont.parede), 16)
+			cone(ilha, Vector3(sx*15,42,-4), 7.2, 13, material(cont.telhado, Color(1.1,1.05,1.0)), 16)
+			caixa(ilha, Vector3(sx*15,24,1.4), Vector3(2.0,3.6,0.4), material_cor(Color(1,0.82,0.45),2.2))
+		cone(ilha, Vector3(0,31,-4), 15, 17, material(cont.telhado, Color(1.1,1.05,1.0)), 4).rotation.y = PI/4
+		for i in 5:
+			caixa(ilha, Vector3(-9+i*4.5,13,6.2), Vector3(2.4,4.2,0.4), material_cor(Color(1,0.82,0.45),2.1))
+	_cachoeira(ilha, Vector3(-24,-38,10), 78, 7)
+	_cachoeira(ilha, Vector3(20,-34,-14), 70, 5.5)
+	_cachoeira(ilha, Vector3(6,-40,24), 82, 6)
+
+func _criar_marcos_epicos() -> void:
+	marcos = Node3D.new(); add_child(marcos)
+	# ilhas flutuantes com cachoeiras (Zephyrn + visiveis de longe)
+	_ilha_flutuante(marcos, Vector3(2700,235,-4600), 2.6, true)
+	_ilha_flutuante(marcos, Vector3(1850,300,-3850), 1.7, false)
+	_ilha_flutuante(marcos, Vector3(3550,275,-5300), 1.9, false)
+	_ilha_flutuante(marcos, Vector3(-5200,330,300), 1.55, true)
+	# torre de cristal gigante com feixe de luz p/ o ceu (marco de Lunareth)
+	var torre := Node3D.new(); torre.position = Vector3(-900,0,-3600); marcos.add_child(torre)
+	cilindro_taper(torre, Vector3(0,95,0), 13, 30, 190, material("cristal", Color(0.72,0.85,1.15), 0.25, 0.55), 10)
+	cone(torre, Vector3(0,225,0), 15, 75, material("cristal", Color(0.85,0.92,1.2), 0.2, 0.9), 10)
+	esfera(torre, Vector3(0,268,0), 7.5, material_cor(Color(0.75,0.92,1),3.2))
+	var feixe := cilindro(torre, Vector3(0,520,0), 3.2, 520, material_cor(Color(0.82,0.9,1),1.1,0.20))
+	feixe.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var feixe2 := cilindro(torre, Vector3(0,520,0), 7.5, 520, material_cor(Color(0.75,0.85,1),0.8,0.08))
+	feixe2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var luz_t := OmniLight3D.new(); luz_t.light_color = Color(0.65,0.85,1)
+	luz_t.light_energy = 2.2; luz_t.omni_range = 260; luz_t.position = Vector3(0,255,0)
+	torre.add_child(luz_t)
+	for i in 6:
+		var ang := TAU*float(i)/6.0
+		var cr := cone(torre, Vector3(cos(ang)*46,26,sin(ang)*46), 8, 52, material("cristal",Color(0.8,0.88,1.1),0.25,0.7), 7)
+		cr.rotation.z = cos(ang)*0.28; cr.rotation.x = -sin(ang)*0.28
+	# ruinas antigas com colunas perto da capital e no vale
+	for cfg_ruina in [[Vector3(-4680,0,1500),1.0],[Vector3(-3750,0,1750),0.8],[Vector3(900,0,-2400),1.15]]:
+		var ruina := Node3D.new(); ruina.position = cfg_ruina[0]
+		ruina.position.y = altura_em(cfg_ruina[0].x, cfg_ruina[0].z)
+		ruina.scale = Vector3.ONE * float(cfg_ruina[1]); marcos.add_child(ruina)
+		var pedra_r := material("pedra", Color(1.05,1.0,0.92))
+		caixa(ruina, Vector3(0,1.2,0), Vector3(46,2.4,30), pedra_r)
+		for i in 6:
+			var alt_c := 17.0 if i not in [2,5] else 8.5
+			cilindro(ruina, Vector3(-19+i*7.6,2.4+alt_c/2,-11), 1.65, alt_c, pedra_r)
+			cilindro(ruina, Vector3(-19+i*7.6,2.4+alt_c/2,11), 1.65, alt_c*0.82, pedra_r)
+			caixa(ruina, Vector3(-19+i*7.6,2.4+alt_c+0.8,-11), Vector3(4.2,1.6,4.2), pedra_r)
+		caixa(ruina, Vector3(-8,21.6,-11), Vector3(30,2.2,4.6), pedra_r)
+		for i in 7:
+			var ped := esfera(ruina, Vector3(-20+i*6.5,1.0,16+((i*37)%9)), 1.6, pedra_r, Vector3(1.2,0.65,1))
+			ped.rotation.y = i*0.7
+	# rios de energia azul brilhante cortando o vale da capital
+	for cfg_rio in [[Vector3(-4920,0,420),0.5],[Vector3(-3550,0,1380),-0.7]]:
+		var rio := Node3D.new(); rio.position = cfg_rio[0]; rio.rotation.y = float(cfg_rio[1])
+		marcos.add_child(rio)
+		for i in 26:
+			var x := -260.0 + i*20.0
+			var z := sin(i*0.55)*26.0
+			var wx: float = cfg_rio[0].x + x*cos(float(cfg_rio[1])) - z*sin(float(cfg_rio[1]))
+			var wz: float = cfg_rio[0].z + x*sin(float(cfg_rio[1])) + z*cos(float(cfg_rio[1]))
+			var seg := caixa(rio, Vector3(x, altura_em(wx,wz)-cfg_rio[0].y+0.55, z), Vector3(23,0.35,3.6), material("agua", Color(0.45,0.72,0.92), 0.12, 0.25))
+			seg.rotation.y = -cos(i*0.55)*0.5
+			seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# duas luas no ceu
+	luas = Node3D.new(); add_child(luas)
+	var lua1 := esfera(luas, Vector3(-1500,1250,-2600), 105, material_cor(Color(0.92,0.95,1),0.85))
+	lua1.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var lua2 := esfera(luas, Vector3(-1180,1420,-2700), 58, material_cor(Color(0.85,0.9,1),0.7))
+	lua2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# dragao voando em circulo sobre o vale
+	dragao = Node3D.new(); marcos.add_child(dragao)
+	var cor_drag := material_cor(Color(0.32,0.20,0.16))
+	var corpo_d := esfera(dragao, Vector3.ZERO, 2.6, cor_drag, Vector3(0.85,0.8,2.6))
+	corpo_d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var pescoco := cilindro_taper(dragao, Vector3(0,1.6,7.5), 0.85, 1.35, 6.5, cor_drag, 10)
+	pescoco.rotation.x = 0.95
+	caixa(dragao, Vector3(0,3.4,10.6), Vector3(1.9,1.5,3.6), cor_drag)
+	for sx in [-1,1]:
+		esfera(dragao, Vector3(sx*0.72,3.85,11.9), 0.30, material_cor(Color(1,0.45,0.2),3.0))
+		var chifre_d := cone(dragao, Vector3(sx*0.8,4.6,9.6), 0.34, 2.6, material_cor(Color(0.92,0.87,0.74)), 8)
+		chifre_d.rotation.x = -0.8; chifre_d.rotation.z = sx*0.35
+		var asa_d := caixa(dragao, Vector3(sx*9.5,2.2,-0.5), Vector3(17,0.22,6.5), material_cor(Color(0.42,0.24,0.18),0.25,0.94))
+		asa_d.rotation.z = sx*0.30; asa_d.rotation.y = -sx*0.22
+		asa_d.set_meta("asa_dragao", sx)
+		asa_d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var cauda_d := cilindro_taper(dragao, Vector3(0,0.4,-9.5), 0.25, 1.15, 9.5, cor_drag, 10)
+	cauda_d.rotation.x = PI/2 - 0.18
+	cone(dragao, Vector3(0,1.5,-14.6), 1.15, 3.2, cor_drag, 6).rotation.x = PI/2
+	for i in 7:
+		cone(dragao, Vector3(0,2.3,-5.5+i*1.7), 0.42, 1.7, material_cor(Color(0.9,0.84,0.7)), 6)
+	dragao.scale = Vector3.ONE * 2.1
 
 func _criar_aurora_e_estrelas() -> void:
 	# aurora boreal: cortinas aditivas onduladas (shader com TIME), visivel no norte ao entardecer/noite
@@ -741,9 +883,9 @@ func _tingir_modelo(inst: Node, cor: Color) -> void:
 				var dup := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
 				var nome_mat := dup.resource_name.to_lower()
 				if nome_mat.contains("red") or nome_mat.contains("detail"):
-					dup.albedo_color = cor
+					dup.albedo_color = cor.darkened(0.35)
 				elif nome_mat.contains("armor") and not nome_mat.contains("dark"):
-					dup.albedo_color = dup.albedo_color.lerp(cor, 0.22)
+					dup.albedo_color = dup.albedo_color.lerp(cor, 0.10)
 				dup.metallic = maxf(dup.metallic, 0.35) if nome_mat.contains("armor") else dup.metallic
 				dup.roughness = clampf(dup.roughness, 0.32, 0.92)
 				mi.set_surface_override_material(si, dup)
@@ -767,6 +909,19 @@ func _montar_corpo() -> void:
 				var anim := anim_jogador.get_animation(nome_anim)
 				if nome_anim in ["Idle","Walk","Run"]: anim.loop_mode = Animation.LOOP_LINEAR
 			anim_jogador.play("Idle"); anim_atual = "Idle"
+		# capa da classe + arma magica brilhante + escudo (clima da referencia)
+		var capa := caixa(corpo, Vector3(0,1.85,-0.52), Vector3(1.25,2.5,0.10), material_cor(cor.darkened(0.25),0.35))
+		capa.rotation.x = 0.16
+		caixa(corpo, Vector3(0,3.02,-0.30), Vector3(1.05,0.34,0.5), material_cor(cor,0.7))
+		var lamina := caixa(corpo, Vector3(0.95,1.55,0.55), Vector3(0.07,2.3,0.20), material_cor(Color(0.62,0.66,0.72),0.12))
+		lamina.rotation.z = 0.5; lamina.rotation.x = -0.35
+		caixa(corpo, Vector3(0.55,0.62,0.28), Vector3(0.62,0.14,0.16), material_cor(Color(1,0.82,0.42),1.4)).rotation.z = 0.5
+		var escudo := cilindro(corpo, Vector3(-0.88,1.95,0.30), 0.62, 0.14, material("madeira_escura", Color(0.9,0.85,0.8)))
+		escudo.rotation.x = PI/2; escudo.rotation.y = 0.35
+		esfera(corpo, Vector3(-0.88,1.95,0.42), 0.22, material_cor(Color(0.75,0.72,0.66),0.25), Vector3(1,1,0.4))
+		var luz_classe := OmniLight3D.new(); luz_classe.light_color = Color(1,0.82,0.55)
+		luz_classe.light_energy = 0.35; luz_classe.omni_range = 7.5
+		luz_classe.position = Vector3(0,2.2,0.6); corpo.add_child(luz_classe)
 		# referencias dummy p/ sistemas antigos nao quebrarem
 		braco_dir = Node3D.new(); corpo.add_child(braco_dir)
 		braco_esq = Node3D.new(); corpo.add_child(braco_esq)
@@ -889,8 +1044,10 @@ uniform sampler2D tex_rocha : source_color, filter_linear_mipmap_anisotropic, re
 uniform sampler2D tex_rocha_nor : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform sampler2D tex_areia : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D tex_terra : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D tex_alt : filter_linear_mipmap, repeat_enable;
+uniform float brilho = 0.0;
 uniform vec4 tint : source_color = vec4(1.0);
-uniform float escala = 0.085;
+uniform float escala = 0.12;
 varying vec3 wp;
 varying vec3 wn;
 varying vec4 vcor;
@@ -899,11 +1056,16 @@ float ruido(vec2 p){ vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f); return
 void vertex(){ wp = (MODEL_MATRIX * vec4(VERTEX,1.0)).xyz; wn = normalize((MODEL_MATRIX * vec4(NORMAL,0.0)).xyz); vcor = COLOR; }
 void fragment(){
 	vec2 uv = wp.xz * escala;
+	vec3 vista = normalize(VIEW);
+	float alt_m = texture(tex_alt, uv).r;
+	uv += vista.xz * (alt_m - 0.5) * 0.035;
 	vec2 uv2 = wp.xz * escala * 0.173 + 37.7;
 	float macro = ruido(wp.xz*0.008) * 0.6 + ruido(wp.xz*0.035) * 0.4;
 	vec3 base = texture(tex_base, uv).rgb * mix(0.88, 1.10, macro);
 	float detalhe = dot(texture(tex_base, uv2).rgb, vec3(0.333));
 	base *= mix(0.86, 1.16, detalhe);
+	vec3 fino = texture(tex_base, wp.xz * escala * 6.5).rgb;
+	base = mix(base, base * (0.72 + fino * 0.75), 0.55);
 	vec3 rocha = texture(tex_rocha, uv*1.35).rgb;
 	vec3 areia = texture(tex_areia, uv*1.2).rgb;
 	vec3 terra = texture(tex_terra, uv*1.15).rgb;
@@ -920,7 +1082,9 @@ void fragment(){
 	vec3 n_rocha = texture(tex_rocha_nor, uv*1.35).rgb * 2.0 - 1.0;
 	vec3 n_tan = normalize(mix(n_base, n_rocha, m_rocha));
 	NORMAL_MAP = n_tan * 0.5 + 0.5;
-	NORMAL_MAP_DEPTH = 0.85;
+	NORMAL_MAP_DEPTH = 1.25;
+	float cintila = step(0.997, hash(floor(wp.xz*14.0))) * brilho;
+	col += vec3(cintila * 0.9);
 	ALBEDO = col;
 	ROUGHNESS = mix(0.96, 0.82, m_rocha);
 	SPECULAR = 0.32;
@@ -936,14 +1100,16 @@ void fragment(){
 	m.set_shader_parameter("tex_terra", tex.get("terra", tex.get("grama")))
 	var tint := Color(1.02,1.0,0.98)
 	match nome_base:
-		"neve": tint = Color(0.99,1.02,1.07)
+		"neve": tint = Color(1.28,1.38,1.58)
 		"areia": tint = Color(1.05,0.99,0.88)
 		"obsidiana": tint = Color(1.22,1.04,1.34)
-		"grama": tint = Color(0.68,1.04,0.54)
+		"grama": tint = Color(0.56,0.94,0.46)
 		"cristal": tint = Color(1.12,1.02,1.36)
 		"folhas_ambar": tint = Color(1.18,0.82,0.52)
 		"lama": tint = Color(0.72,0.92,0.62)
 	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("tex_alt", tex_alt.get(nome_base, tex_alt.get("grama", tex.get("grama"))))
+	m.set_shader_parameter("brilho", 1.0 if nome_base in ["neve","areia","cristal"] else 0.0)
 	terreno_mats[t.nome] = m
 	return m
 
@@ -952,7 +1118,7 @@ func _criar_chunk(k: Vector2i) -> Node3D:
 	var origem := Vector2(k.x*CHUNK, k.y*CHUNK)
 	var centro_p := origem + Vector2(CHUNK/2,CHUNK/2)
 	var t := territorio_em(centro_p)
-	var n := 17
+	var n := 25
 	var verts := PackedVector3Array(); var normais := PackedVector3Array()
 	var uvs := PackedVector2Array(); var cores := PackedColorArray(); var idx := PackedInt32Array()
 	var alturas := PackedFloat32Array()
@@ -1043,7 +1209,7 @@ func _povoar_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) ->
 	var centro_p := origem + Vector2(CHUNK/2,CHUNK/2)
 	var perto_cidade := _dist_cidade_mais_perto(centro_p) < 300.0
 	# arvores: nunca dentro da cidade/praca (evita copa colada na camera = disco verde)
-	var qtd_arvores: int = [2,6,11,17][int(gfx.arvores)]
+	var qtd_arvores: int = [3,9,16,24][int(gfx.arvores)]
 	if t.nome in ["Deserto de Vidro","Terras de Obsidiana"]: qtd_arvores = maxi(1, qtd_arvores/2)
 	for i in qtd_arvores:
 		var x := origem.x + r.randf()*CHUNK; var z := origem.y + r.randf()*CHUNK
@@ -1052,7 +1218,7 @@ func _povoar_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) ->
 		if _dist_cidade_mais_perto(Vector2(x,z)) < 132.0: continue
 		_criar_arvore(raiz, Vector3(x-(origem.x+CHUNK/2),h-0.15,z-(origem.y+CHUNK/2)), t, r)
 	# grama alta em tufos (MultiMesh, 1 draw call por chunk) balancando no shader
-	var qtd_grama: int = [90,340,720,1200][int(gfx.vegetacao)]
+	var qtd_grama: int = [160,650,1400,2400][int(gfx.vegetacao)]
 	if t.nome in ["Deserto de Vidro","Tundra de Gelo Azul","Terras de Obsidiana"]: qtd_grama = int(qtd_grama*0.38)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -1075,7 +1241,7 @@ func _povoar_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) ->
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	raiz.add_child(mmi)
 	# flores coloridas (multimesh com cor por instancia)
-	var qtd_flores: int = [0,26,64,120][int(gfx.vegetacao)]
+	var qtd_flores: int = [0,44,110,190][int(gfx.vegetacao)]
 	if t.nome in ["Deserto de Vidro","Terras de Obsidiana","Tundra de Gelo Azul"]: qtd_flores /= 3
 	if qtd_flores > 0:
 		var paleta := [Color(1,0.45,0.6), Color(1,0.85,0.35), Color(0.75,0.55,1), Color(1,1,1), Color(1,0.55,0.3)]
@@ -1105,7 +1271,7 @@ func _povoar_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) ->
 		fmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		raiz.add_child(fmmi)
 	# arbustos, pedras, cristais, cactos, lava, espuma da costa
-	for i in [2,5,9,14][int(gfx.vegetacao)]:
+	for i in [3,8,15,22][int(gfx.vegetacao)]:
 		var x := origem.x + r.randf()*CHUNK; var z := origem.y + r.randf()*CHUNK
 		var h := altura_em(x,z)
 		if h < 0.4: continue
@@ -1128,7 +1294,7 @@ func _povoar_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) ->
 			esfera(raiz, local+Vector3(0.7,0.55,0.3), r.randf_range(0.55,0.9), folha_mat, Vector3(1.1,0.75,1.1))
 			esfera(raiz, local+Vector3(-0.65,0.6,-0.25), r.randf_range(0.5,0.85), folha_mat, Vector3(1.1,0.75,1.1))
 		elif modelos.has("rock_07") and r.randf() < 0.5:
-			_instanciar_modelo("rock_07", raiz, local+Vector3(0,-0.15,0), r.randf_range(3.0,6.5), r.randf()*TAU)
+			_instanciar_modelo("rock_07", raiz, local+Vector3(0,-0.15,0), r.randf_range(8.0,14.0), r.randf()*TAU)
 		else:
 			var pedra_mat := material("pedra", Color(0.85,0.86,0.9).lerp(Color(1.1,1.02,0.92), r.randf()))
 			var rocha := esfera(raiz, local+Vector3(0,0.45,0), r.randf_range(0.8,2.1), pedra_mat, Vector3(1.15,0.72,1))
@@ -1168,7 +1334,7 @@ func _criar_arvore(raiz: Node3D, local: Vector3, t: Dictionary, r: RandomNumberG
 	if t.nome in ["Tundra de Gelo Azul","Vale dos Cristais"]: id_modelo = "fir_sapling"
 	elif t.nome in ["Reino de Aethelgard","Floresta Âmbar","Arquipélago Flutuante de Zephyrn"]: id_modelo = "island_tree_02"
 	# modelos densos: so uma fracao das arvores (perto de cidades/qualidade alta)
-	var chance_modelo: float = [0.0,0.10,0.22,0.38][int(gfx.arvores)]
+	var chance_modelo: float = [0.0,0.16,0.34,0.52][int(gfx.arvores)]
 	if id_modelo != "" and modelos.has(id_modelo) and r.randf() < chance_modelo:
 		var esc_m := r.randf_range(6.5,9.5) if id_modelo == "fir_sapling" else r.randf_range(2.9,4.1)
 		var inst := _instanciar_modelo(id_modelo, raiz, local, esc_m, r.randf()*TAU)
@@ -1271,7 +1437,7 @@ func _criar_barril(pai: Node, pos: Vector3) -> RigidBody3D:
 	var cs := CollisionShape3D.new(); var sh := CylinderShape3D.new(); sh.radius = 0.55; sh.height = 1.25
 	cs.shape = sh; rb.add_child(cs)
 	if modelos.has("wooden_barrels_01"):
-		_instanciar_modelo("wooden_barrels_01", rb, Vector3(0,-0.62,0), 1.35, randf()*TAU)
+		_instanciar_modelo("wooden_barrels_01", rb, Vector3(0,-0.62,0), 0.55, randf()*TAU)
 	else:
 		cilindro(rb, Vector3.ZERO, 0.55, 1.25, material("madeira"))
 	rb.set_meta("quebravel", true); rb.set_meta("hp", 20.0)
@@ -1391,7 +1557,7 @@ func _criar_cidade(c: Dictionary) -> Node3D:
 		var ang5 := r.randf()*TAU
 		var pos_caixa := Vector3(cos(ang5)*r.randf_range(48,58),0,sin(ang5)*r.randf_range(42,52))
 		if modelos.has("wooden_crate_01") and i % 2 == 0:
-			_instanciar_modelo("wooden_crate_01", raiz, pos_caixa, 4.4, r.randf()*TAU)
+			_instanciar_modelo("wooden_crate_01", raiz, pos_caixa, 2.2, r.randf()*TAU)
 		else:
 			var cx := caixa(raiz, pos_caixa+Vector3(0,0.85,0), Vector3(1.7,1.7,1.7), material("madeira"))
 			cx.rotation.y = r.randf()*TAU
@@ -1426,6 +1592,31 @@ func _criar_cidade(c: Dictionary) -> Node3D:
 			var esc_a := 8.6 if id_arvore_cidade == "fir_sapling" else 4.3
 			_instanciar_modelo(id_arvore_cidade, raiz, pos_a, esc_a * r.randf_range(0.85,1.15), r.randf()*TAU)
 			cilindro_taper(raiz, pos_a+Vector3(0,0.55,0), 2.6, 3.1, 1.1, material("pedra"), 14)
+	# moinho de vento medieval
+	var moinho := Node3D.new(); moinho.position = Vector3(-86,0,64); moinho.rotation.y = 0.7; raiz.add_child(moinho)
+	cilindro_taper(moinho, Vector3(0,11,0), 5.2, 7.2, 22, material(cont.parede, Color(1.05,1.02,0.98)), 14)
+	cone(moinho, Vector3(0,26.5,0), 7.6, 9, material(cont.telhado, Color(1.08,1.05,1.0)), 14)
+	caixa(moinho, Vector3(0,3.4,6.4), Vector3(3.2,6.2,0.4), material("madeira_escura"))
+	caixa(moinho, Vector3(0,14,5.6), Vector3(2.2,3.0,0.4), material_cor(Color(1,0.82,0.45),2.0))
+	var pas := Node3D.new(); pas.position = Vector3(0,21.5,6.2); moinho.add_child(pas)
+	pas.add_to_group("moinho_pas")
+	for i in 4:
+		var pa := caixa(pas, Vector3(0,6.8,0), Vector3(2.6,13.5,0.18), material("madeira"))
+		var suporte := Node3D.new(); suporte.rotation.z = i*PI/2 + 0.4; pas.add_child(suporte)
+		pas.remove_child(pa); suporte.add_child(pa)
+		esfera(pas, Vector3.ZERO, 0.9, material("madeira_escura"))
+	# carrocas de mercado com rodas e feno
+	for cfg_carroca in [[Vector3(44,0,26),0.5],[Vector3(-38,0,-30),-0.9]]:
+		var carroca := Node3D.new(); carroca.position = cfg_carroca[0]; carroca.rotation.y = float(cfg_carroca[1]); raiz.add_child(carroca)
+		caixa(carroca, Vector3(0,1.7,0), Vector3(5.6,0.35,3.0), material("madeira"))
+		for sx in [-1,1]:
+			caixa(carroca, Vector3(0,2.5,sx*1.45), Vector3(5.6,1.3,0.18), material("madeira_escura"))
+			var roda := toro(carroca, Vector3(sx*0.4,1.25,1.75), 0.85, 1.25, material("madeira_escura"))
+			var roda2 := toro(carroca, Vector3(sx*0.4,1.25,-1.75), 0.85, 1.25, material("madeira_escura"))
+		caixa(carroca, Vector3(3.9,1.15,0.8), Vector3(3.4,0.22,0.22), material("madeira_escura")).rotation.z = -0.22
+		caixa(carroca, Vector3(3.9,1.15,-0.8), Vector3(3.4,0.22,0.22), material("madeira_escura")).rotation.z = -0.22
+		esfera(carroca, Vector3(-0.6,2.9,0), 1.55, material_cor(Color(0.92,0.76,0.42)), Vector3(1.5,0.72,0.95))
+		caixa(carroca, Vector3(1.7,2.7,0.5), Vector3(1.5,1.5,1.5), material("madeira")).rotation.y = 0.3
 	_criar_npc(raiz, Vector3(10,0.35,9), cont.rainha if c.capital else "Guarda da Vila", cont.cor)
 	_criar_npc(raiz, Vector3(-13,0.35,11), "Ferreiro(a) — Forja [F]", Color(1,0.6,0.25))
 	_criar_npc(raiz, Vector3(17,0.35,-11), "Mercador(a)", Color(0.5,0.9,0.6))
@@ -1518,6 +1709,38 @@ func _criar_casa(raiz: Node3D, pos: Vector3, cont: Dictionary, r: RandomNumberGe
 	fumaca.draw_pass_1 = fquad
 	fumaca.position = pos_chamine + Vector3(0,2.9,0)
 	casa.add_child(fumaca)
+	# segundo andar saliente (enxaimel) + dormer no telhado
+	if alt > 8.0:
+		caixa(casa, Vector3(0,alt*0.78+0.8,prof/2+0.55), Vector3(larg*0.92,alt*0.42,1.1), parede)
+		caixa(casa, Vector3(0,alt*0.58+0.8,prof/2+0.62), Vector3(larg*0.96,0.45,1.3), viga)
+		for sx in [-1,1]:
+			var mao := caixa(casa, Vector3(sx*larg*0.38,alt*0.50+0.8,prof/2+0.35), Vector3(0.34,2.4,0.34), viga)
+			mao.rotation.x = 0.6
+	var dormer := Node3D.new(); dormer.position = Vector3(-larg*0.26,alt+2.5,prof*0.30); casa.add_child(dormer)
+	caixa(dormer, Vector3.ZERO, Vector3(2.6,2.8,2.2), parede)
+	_janela_casa(dormer, Vector3(0,0.1,1.15), 0)
+	var tel_dormer := MeshInstance3D.new(); var prism_d := PrismMesh.new()
+	prism_d.size = Vector3(3.4,1.7,3.0); tel_dormer.mesh = prism_d
+	tel_dormer.material_override = material(cont.telhado, Color(1.08,1.05,1.0))
+	tel_dormer.position.y = 2.25; tel_dormer.rotation.y = PI/2; dormer.add_child(tel_dormer)
+	# toldo listrado sobre a porta + placa pendurada + jardim
+	for faixa_i in 5:
+		var toldo_c := caixa(casa, Vector3(-2.4+faixa_i*1.2,5.85,prof/2+1.55), Vector3(1.24,0.13,3.1),
+			material_cor(cont.cor if faixa_i%2==0 else Color(0.96,0.92,0.84)))
+		toldo_c.rotation.x = 0.42
+	cilindro(casa, Vector3(-2.9,5.1,prof/2+0.7), 0.10, 1.7, viga).rotation.z = PI/2
+	caixa(casa, Vector3(-3.6,4.15,prof/2+0.7), Vector3(1.35,1.05,0.12), material("madeira"))
+	esfera(casa, Vector3(-3.6,4.15,prof/2+0.82), 0.34, material_cor(cont.cor,0.9), Vector3(1,1,0.3))
+	for i in 8:
+		esfera(casa, Vector3(-larg*0.42+i*larg*0.12,0.55,prof/2+2.2), 0.42,
+			material("folhagem_verde", Color(0.9,1.08,0.85)), Vector3(1.15,0.7,1.15))
+		if i % 2 == 0:
+			esfera(casa, Vector3(-larg*0.42+i*larg*0.12,0.95,prof/2+2.35), 0.20,
+				material_cor([Color(1,0.5,0.62),Color(1,0.85,0.4),Color(0.85,0.6,1)][i%3],0.8))
+	# caminho de pedras ate a porta
+	for i in 4:
+		var degrau := cilindro(casa, Vector3(sin(i*1.7)*0.35,0.14,prof/2+2.6+i*1.35), 0.95, 0.26, material("pedra",Color(1.05,1.03,0.98)))
+		degrau.scale.z = 0.78
 	# cerca + caixas/barril ao lado da casa
 	for i in 5:
 		caixa(casa, Vector3(-larg*0.62+i*1.55,0.95,prof/2+3.4), Vector3(0.22,1.9,0.22), viga)
@@ -1645,7 +1868,7 @@ func _criar_porto(p: Dictionary) -> Node3D:
 	return raiz
 
 # ---------- interface ----------
-func estilo(cor: Color, raio := 14, borda := Color(0.85,0.7,0.4,0.9)) -> StyleBoxFlat:
+func estilo(cor: Color, raio := 16, borda := Color(0.92,0.76,0.42,0.95)) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new(); s.bg_color = cor; s.corner_radius_top_left = raio
 	s.corner_radius_top_right = raio; s.corner_radius_bottom_left = raio; s.corner_radius_bottom_right = raio
 	s.border_color = borda; s.set_border_width_all(2)
@@ -1663,8 +1886,8 @@ func rotulo(pai: Node, texto: String, tam := 22, cor := Color.WHITE) -> Label:
 func botao(pai: Node, texto: String, tam := 22) -> Button:
 	var b := Button.new(); b.text = texto; b.custom_minimum_size = Vector2(150,54); b.size = Vector2(150,54)
 	b.add_theme_font_size_override("font_size", tam)
-	b.add_theme_stylebox_override("normal", estilo(Color(0.08,0.16,0.28,0.92)))
-	b.add_theme_stylebox_override("hover", estilo(Color(0.14,0.3,0.48,0.97)))
+	b.add_theme_stylebox_override("normal", estilo(Color(0.03,0.05,0.09,0.78)))
+	b.add_theme_stylebox_override("hover", estilo(Color(0.10,0.14,0.22,0.92)))
 	b.add_theme_stylebox_override("pressed", estilo(Color(0.45,0.3,0.1,0.97)))
 	b.add_theme_color_override("font_color", Color.WHITE)
 	pai.add_child(b); return b
@@ -1720,7 +1943,7 @@ func _criar_ui() -> void:
 	ui["hud_camada"] = camada
 	# status
 	var status := PanelContainer.new(); status.custom_minimum_size = Vector2(348,136); status.size = Vector2(348,136)
-	status.add_theme_stylebox_override("panel", estilo(Color(0.04,0.1,0.18,0.82)))
+	status.add_theme_stylebox_override("panel", estilo(Color(0.02,0.03,0.06,0.66),18))
 	camada.add_child(status)
 	var sv := VBoxContainer.new(); status.add_child(sv)
 	ui["status_txt"] = rotulo(sv, "Paulo • Duelista Nv 2", 18, Color(1,0.9,0.6)); ui["status_txt"].autowrap_mode = TextServer.AUTOWRAP_OFF; ui["status_txt"].clip_text = true
@@ -1807,7 +2030,7 @@ func _criar_ui() -> void:
 func _criar_paineis() -> void:
 	# início
 	var ini := painel_base("AETHERIA 3D")
-	rotulo(ini, "MMORPG instalável • 3 continentes • 3 reinos • mundo 20550×20550\nSem montarias: a pé, barcos, dirigível e portais.", 22)
+	rotulo(ini, "✦ Crônicas do Reino ✦\nMMORPG instalável • 3 continentes • 3 reinos • mundo 20550×20550\nIlhas flutuantes, torre de cristal, dragão e duas luas. Sem montarias: a pé, barcos, dirigível e portais.", 22, Color(1,0.9,0.62))
 	ui["inicio_info"] = rotulo(ini, "", 22, Color(1,0.9,0.6))
 	var continuar := botao(ini, "▶  Continuar aventura", 28)
 	continuar.pressed.connect(func(): _comecar())
@@ -1985,6 +2208,18 @@ func _process(delta: float) -> void:
 			if n.position.x < player.global_position.x - 2700: n.position.x += 5400
 			if n.position.z > player.global_position.z + 2700: n.position.z -= 5400
 			if n.position.z < player.global_position.z - 2700: n.position.z += 5400
+	if dragao and player:
+		var ang_d := tempo*0.045
+		var centro_d := Vector3(-4200,0,900)
+		dragao.global_position = centro_d + Vector3(cos(ang_d)*780, 235+sin(tempo*0.35)*22, sin(ang_d)*780)
+		dragao.rotation.y = -ang_d
+		for filho_d in dragao.get_children():
+			if filho_d.has_meta("asa_dragao"):
+				filho_d.rotation.z = float(filho_d.get_meta("asa_dragao")) * (0.30 + sin(tempo*2.6)*0.38)
+	for pas_m in get_tree().get_nodes_in_group("moinho_pas"):
+		(pas_m as Node3D).rotation.z += delta*0.45
+	if luas and player:
+		luas.global_position = Vector3(player.global_position.x, 0, player.global_position.z)
 	if oceano:
 		oceano.global_position.x = snappedf(player.global_position.x, 400.0)
 		oceano.global_position.z = snappedf(player.global_position.z, 400.0)
@@ -2622,7 +2857,7 @@ func _spawn_inimigo() -> void:
 	var esc := 2.3 if chefe else (1.68 if elite else 1.08)
 	var corpo_m := Node3D.new(); e.add_child(corpo_m)
 	# corpo com barriga, dorso e cabeca com focinho/maxilar/dentes
-	esfera(corpo_m, Vector3(0,1.30*esc,0), 0.98*esc, material_cor(cor), Vector3(1.12,0.92,1.38))
+	esfera(corpo_m, Vector3(0,1.30*esc,0), 0.98*esc, material("casca", cor.lightened(0.55)), Vector3(1.12,0.92,1.38))
 	esfera(corpo_m, Vector3(0,1.02*esc,0.28*esc), 0.80*esc, material_cor(cor_clara), Vector3(0.92,0.72,1.12))
 	esfera(corpo_m, Vector3(0,1.78*esc,-0.25*esc), 0.82*esc, material_cor(cor.darkened(0.18)), Vector3(1.05,0.72,1.15))
 	esfera(corpo_m, Vector3(0,1.98*esc,0.88*esc), 0.56*esc, material_cor(cor_clara))
@@ -2653,6 +2888,14 @@ func _spawn_inimigo() -> void:
 			mat_esp = material_cor(Color(1,0.68,0.25), 0.9)
 		var esp := cone(corpo_m, Vector3(0,(2.28-absf(i-2)*0.14)*esc,z_esp), 0.17*esc, (0.85-absf(i-2)*0.13)*esc, mat_esp, 7)
 		esp.rotation.x = -0.32
+	# juba de espinhos menores + presas laterais + narinas
+	for i in 9:
+		var esp2 := cone(corpo_m, Vector3(sin(i*2.4)*0.55*esc,(2.05-absf(i-4)*0.10)*esc,(0.85-i*0.26)*esc), 0.10*esc, 0.55*esc, material_cor(cor.darkened(0.45)), 6)
+		esp2.rotation.x = -0.4; esp2.rotation.z = sin(i*2.4)*0.4
+	for sx in [-1,1]:
+		var presa := cone(corpo_m, Vector3(sx*0.34*esc,1.52*esc,1.66*esc), 0.09*esc, 0.62*esc, material_cor(Color(0.97,0.94,0.86)), 7)
+		presa.rotation.x = 0.25
+		esfera(corpo_m, Vector3(sx*0.17*esc,1.94*esc,1.72*esc), 0.075*esc, material_cor(Color(0.12,0.08,0.08)))
 	# pernas articuladas (pivo no quadril)
 	var pernas := []
 	for sx in [-1,1]:
@@ -2694,6 +2937,26 @@ func _spawn_inimigo() -> void:
 		var luz_e := OmniLight3D.new(); luz_e.light_color = cor.lightened(0.4)
 		luz_e.light_energy = 1.1; luz_e.omni_range = 10*esc
 		luz_e.position = Vector3(0,2.2*esc,0); corpo_m.add_child(luz_e)
+	# monstro real CC0 animado (Quaternius) quando disponivel
+	var id_monstro: String = {"Tundra de Gelo Azul":"monstro_yeti","Terras de Obsidiana":"monstro_demonio",
+		"Pântano das Brumas":"monstro_aranha","Arquipélago Flutuante de Zephyrn":"monstro_dragao",
+		"Vale dos Cristais":"monstro_yeti","Deserto de Vidro":"monstro_aranha"}.get(t.nome, "")
+	if id_monstro != "" and modelos.has(id_monstro):
+		for filho_m in corpo_m.get_children(): filho_m.queue_free()
+		pernas = []
+		var inst_m: Node3D = (modelos[id_monstro] as PackedScene).instantiate()
+		inst_m.scale = Vector3.ONE * esc * 1.55
+		inst_m.rotation.y = PI
+		corpo_m.add_child(inst_m)
+		var aps_m := inst_m.find_children("*", "AnimationPlayer", true, false)
+		if not aps_m.is_empty():
+			var ap_m := aps_m[0] as AnimationPlayer
+			for nome_anim_m in ap_m.get_animation_list():
+				var ln := nome_anim_m.to_lower()
+				if ln.contains("walk") or ln.contains("run") or ln.contains("idle") or ln.contains("fly"):
+					ap_m.get_animation(nome_anim_m).loop_mode = Animation.LOOP_LINEAR
+					ap_m.play(nome_anim_m)
+					break
 	var rot := Label3D.new()
 	rot.text = ("👑 CHEFE " if chefe else ("★ " if elite else "")) + nomes.get(t.nome,"Monstro") + "  Nv " + str(nivel_min+rng.randi_range(0,8))
 	rot.font_size = 40; rot.position.y = 3.85*esc; rot.billboard = BaseMaterial3D.BILLBOARD_ENABLED; rot.outline_size = 9
@@ -3134,7 +3397,7 @@ func _aplicar_qualidade() -> void:
 		env.adjustment_enabled = true
 		env.adjustment_brightness = float(gfx.brilho)
 		env.adjustment_contrast = 1.045
-		env.adjustment_saturation = 1.13
+		env.adjustment_saturation = 1.03
 		env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY if int(gfx.reflexos) > 0 else Environment.REFLECTION_SOURCE_DISABLED
 		env.ambient_light_energy = [0.30,0.45,0.58,0.70][int(gfx.iluminacao)]
 		env.ssao_enabled = int(gfx.iluminacao) >= 1 and str(ProjectSettings.get_setting("rendering/renderer/rendering_method")) == "forward_plus"
@@ -3392,12 +3655,12 @@ func _preparar_screenshot() -> void:
 	_aplicar_preset_gfx(2) # Alto p/ mostrar o visual novo
 	match screenshot_modo:
 		"capital":
-			dia = 0.355
+			dia = 0.465
 			_teleportar(Vector3(-4200,0,972), true)
-			cam_yaw = 0.42; cam_pitch = -0.30; cam_dist = 12.5
+			cam_yaw = 0.42; cam_pitch = -0.22; cam_dist = 10.5
 			corpo.rotation.y = 0.55
 		"combate":
-			dia = 0.40
+			dia = 0.455
 			_teleportar(Vector3(-5980,0,2640), true)
 			cam_yaw = 0.65; cam_pitch = -0.34; cam_dist = 11.5
 			corpo.rotation.y = 2.55
@@ -3424,12 +3687,12 @@ func _preparar_screenshot() -> void:
 			_criar_drop(player.global_position+Vector3(3.4,0,-1.6), _gerar_arma("Duelista", true))
 			_banner("⚔ Deflexão perfeita — postura do inimigo quase quebrada!")
 		"norte":
-			dia = 0.545 # crepusculo: aurora boreal visivel sobre a tundra
+			dia = 0.525 # crepusculo: aurora boreal visivel sobre a tundra
 			_teleportar(Vector3(700,0,-6185), true)
 			cam_yaw = 0.35; cam_pitch = -0.27; cam_dist = 12.5
 			corpo.rotation.y = 0.5
 		"deserto":
-			dia = 0.30 # manha ensolarada: areia dourada, palmeiras e oasis
+			dia = 0.44 # manha ensolarada: areia dourada, palmeiras e oasis
 			_teleportar(Vector3(4600,0,1635), true)
 			cam_yaw = 0.35; cam_pitch = -0.30; cam_dist = 12.5
 			corpo.rotation.y = 0.45
@@ -3441,7 +3704,7 @@ func _preparar_screenshot() -> void:
 		"hud":
 			dia = 0.36
 			_teleportar(Vector3(-4200,0,972), true)
-			cam_yaw = 0.42; cam_pitch = -0.30; cam_dist = 12.5
+			cam_yaw = 0.42; cam_pitch = -0.22; cam_dist = 10.5
 			corpo.rotation.y = 0.55
 			_entrar_editor_hud()
 	aplicar_layout_hud()
