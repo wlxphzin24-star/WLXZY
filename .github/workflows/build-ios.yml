@@ -494,10 +494,18 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
             DEVELOPMENT_TEAM="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
-            build 2>&1 | tee build/xcodebuild.log
+            build 2>&1 | tee build/xcodebuild.log || {
+              echo "::error::xcodebuild falhou; linhas de erro do log:"
+              grep -iE "error:|error |failed|requires a development team|signing" build/xcodebuild.log | head -n 40 || true
+              tail -n 60 build/xcodebuild.log || true
+              exit 1
+            }
           echo "xcodebuild terminou."
 
       - name: "Empacotar IPA unsigned (Payload/*.app)"
