@@ -60,6 +60,24 @@ var rng := RandomNumberGenerator.new()
 var player: CharacterBody3D
 var corpo: Node3D
 var braco_dir: Node3D
+var braco_esq: Node3D
+var perna_dir: Node3D
+var perna_esq: Node3D
+var antebraco_dir: Node3D
+var antebraco_esq: Node3D
+var canela_dir: Node3D
+var canela_esq: Node3D
+var cabeca_node: Node3D
+var capa_node: Node3D
+var anim_fase := 0.0
+var cam_shake := 0.0
+var cam_pos_suave := Vector3.ZERO
+var aurora: Node3D
+var estrelas: MultiMeshInstance3D
+var nuvens_mats := []
+var fog_base := 0.00042
+var grama_mesh: ArrayMesh
+var grama_mats := {}
 var arma_mesh: MeshInstance3D
 var camera_rig: Node3D
 var camera: Camera3D
@@ -77,7 +95,7 @@ var projeteis := []
 var efeitos := []
 var chunk_atual := Vector2i(99999,99999)
 var tempo := 0.0
-var dia := 0.38
+var dia := 0.36
 var jogando := false
 var classe_atual := "Duelista"
 var nivel := 2
@@ -89,8 +107,8 @@ var energia := 100.0
 var ex_carga := 35.0
 var vel_y := 0.0
 var cam_yaw := 0.6
-var cam_pitch := -0.5
-var cam_dist := 17.0
+var cam_pitch := -0.38
+var cam_dist := 11.5
 var alvo_atual: Node3D = null
 var combo := 0
 var combo_tempo := 0.0
@@ -248,13 +266,17 @@ func altura_em(x: float, z: float) -> float:
 	if masc <= 0.01: return -9.0
 	var t := territorio_em(p)
 	var base := 4.0 + ruido(x,z)*5.0
+	# micro-relevo: colinas suaves e ondulacao fina perto do jogador
+	base += sin(x*0.021+1.7)*cos(z*0.017-0.6)*1.6
+	base += sin(x*0.11)*cos(z*0.093)*0.32
 	match t.nome:
 		"Tundra de Gelo Azul": base += 16.0 + maxf(0.0, ruido(x*0.5,z*0.5))*22.0
-		"Vale dos Cristais": base += 10.0
-		"Deserto de Vidro": base += 5.0 + sin(x*0.02)*3.0
+		"Vale dos Cristais": base += 10.0 + maxf(0.0, sin(x*0.008)*cos(z*0.009))*7.0
+		"Deserto de Vidro": base += 5.0 + pow(absf(sin(x*0.013+z*0.006)),1.6)*6.5 + sin(z*0.03)*1.1
 		"Terras de Obsidiana": base += 12.0 + maxf(0.0, ruido(x*0.4,z*0.4))*18.0
 		"Pântano das Brumas": base = 2.2 + ruido(x,z)*1.2
 		"Floresta Âmbar": base += 6.0
+		"Arquipélago Flutuante de Zephyrn": base += 8.0
 	var h := lerpf(-9.0, base, masc)
 	# achata perto de cidades/portos
 	for c in CIDADES + PORTOS:
@@ -284,64 +306,117 @@ func _criar_ambiente() -> void:
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
 	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color(0.18,0.42,0.78); sm.sky_horizon_color = Color(0.75,0.85,0.95)
-	sm.ground_bottom_color = Color(0.16,0.24,0.3); sm.ground_horizon_color = Color(0.7,0.8,0.88)
-	sm.sun_angle_max = 18.0
+	sm.sky_top_color = Color(0.10,0.34,0.72); sm.sky_horizon_color = Color(0.82,0.88,0.94)
+	sm.sky_curve = 0.09; sm.sky_energy_multiplier = 1.0
+	sm.ground_bottom_color = Color(0.10,0.16,0.20); sm.ground_horizon_color = Color(0.72,0.78,0.84)
+	sm.ground_curve = 0.06; sm.ground_energy_multiplier = 0.9
+	sm.sun_angle_max = 24.0; sm.sun_curve = 0.045
 	sky.sky_material = sm
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.75
-	env.fog_enabled = true
-	env.fog_light_color = Color(0.72,0.82,0.92)
-	env.fog_density = 0.00055
+	env.ambient_light_sky_contribution = 0.42
+	env.ambient_light_energy = 0.62
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.06
+	env.tonemap_white = 1.15
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 1.0
+	env.adjustment_contrast = 1.045
+	env.adjustment_saturation = 1.13
 	env.glow_enabled = true
-	env.glow_intensity = 0.35
+	env.glow_intensity = 0.42
+	env.glow_strength = 0.9
+	env.glow_bloom = 0.06
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_light_color = Color(0.78,0.84,0.90)
+	env.fog_light_energy = 0.9
+	env.fog_sun_scatter = 0.28
+	env.fog_density = fog_base
+	env.fog_sky_affect = 0.32
 	ambiente.environment = env
 	add_child(ambiente)
 	sol = DirectionalLight3D.new()
 	sol.shadow_enabled = true
 	sol.directional_shadow_max_distance = 420.0
-	sol.light_energy = 1.25
+	sol.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sol.directional_shadow_split_1 = 0.08
+	sol.directional_shadow_split_2 = 0.22
+	sol.directional_shadow_split_3 = 0.5
+	sol.shadow_bias = 0.04
+	sol.shadow_normal_bias = 0.7
+	sol.shadow_blur = 1.3
+	sol.light_energy = 1.3
+	sol.light_color = Color(1,0.94,0.84)
 	sol.rotation_degrees = Vector3(-52,-35,0)
 	add_child(sol)
-	# oceano gigante
+	# preenchimento quente vindo do chao (rebote) — sem sombra, barato
+	var rebote := DirectionalLight3D.new()
+	rebote.light_color = Color(1,0.85,0.68); rebote.light_energy = 0.13
+	rebote.shadow_enabled = false
+	rebote.rotation_degrees = Vector3(-34,142,0)
+	add_child(rebote)
+	# oceano com shader: ondas, fresnel, brilho do sol e espuma por ruido
 	oceano = MeshInstance3D.new()
-	var pm := PlaneMesh.new(); pm.size = Vector2(MAP_SIZE*1.4, MAP_SIZE*1.4); pm.subdivide_width = 8; pm.subdivide_depth = 8
+	var pm := PlaneMesh.new(); pm.size = Vector2(MAP_SIZE*1.5, MAP_SIZE*1.5)
+	pm.subdivide_width = 4; pm.subdivide_depth = 4
 	oceano.mesh = pm
-	var om := StandardMaterial3D.new()
-	om.albedo_color = Color(0.08,0.38,0.62,0.86)
-	if tex.has("agua"): om.albedo_texture = tex["agua"]; om.uv1_scale = Vector3(900,900,900)
-	om.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	om.roughness = 0.18; om.metallic = 0.25
-	oceano.material_override = om
+	var sh := Shader.new()
+	sh.code = "shader_type spatial;\nrender_mode specular_schlick_ggx;\nuniform vec4 cor_profunda : source_color = vec4(0.015,0.16,0.30,0.92);\nuniform vec4 cor_rasa : source_color = vec4(0.05,0.42,0.55,0.88);\nuniform vec4 cor_ceu : source_color = vec4(0.55,0.75,0.92,1.0);\nuniform float velocidade = 1.0;\nuniform float detalhe = 1.0;\nfloat hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }\nfloat ruido(vec2 p){ vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }\nvoid fragment(){ vec2 wp = (MODEL_MATRIX * vec4(VERTEX,1.0)).xz; float t = TIME*velocidade; float n1 = ruido(wp*0.055 + vec2(t*0.35, t*0.22)); float n2 = ruido(wp*0.16 - vec2(t*0.5, t*0.31)); float n3 = ruido(wp*0.55 + vec2(-t*0.8, t*0.6)); vec3 nrm = normalize(vec3((n1-0.5)*0.55 + (n3-0.5)*0.30*detalhe, 1.0, (n2-0.5)*0.55 + (n3-0.5)*0.24*detalhe)); NORMAL = nrm; float fres = pow(1.0 - clamp(dot(normalize(VIEW), nrm), 0.0, 1.0), 3.0); vec3 col = mix(cor_profunda.rgb, cor_rasa.rgb, n1*0.65 + n2*0.35); col = mix(col, cor_ceu.rgb, fres*0.55); float espuma = smoothstep(0.78, 0.96, n3*0.6 + n2*0.55) * 0.35; col += vec3(espuma); ALBEDO = col; ALPHA = mix(cor_profunda.a, cor_rasa.a, n1); ROUGHNESS = 0.14; METALLIC = 0.05; SPECULAR = 0.85; }"
+	var osm := ShaderMaterial.new(); osm.shader = sh
+	oceano.material_override = osm
 	oceano.position.y = 0.0
+	oceano.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(oceano)
-	# nuvens volumétricas em camadas (esferas achatadas translúcidas)
+	# nuvens: grupos de esferas achatadas em 2 camadas, topo claro e base sombreada
 	nuvens = Node3D.new(); add_child(nuvens)
-	var r := RandomNumberGenerator.new(); r.seed = 777
-	for i in 90:
-		var n := MeshInstance3D.new()
-		var s := SphereMesh.new(); s.radius = r.randf_range(28,85); s.height = s.radius*0.62; s.radial_segments = 14; s.rings = 8
-		n.mesh = s
+	nuvens_mats.clear()
+	for cfg_n in [[Color(1,0.99,0.97,0.60),0],[Color(0.88,0.91,0.97,0.52),1],[Color(0.62,0.68,0.80,0.42),2]]:
 		var cm := StandardMaterial3D.new()
-		cm.albedo_color = Color(1,1,1,0.52); cm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		cm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED; cm.no_depth_test = false
-		n.material_override = cm
-		n.position = Vector3(r.randf_range(-2600,2600), r.randf_range(190,330), r.randf_range(-2600,2600))
-		n.scale.y = 0.42
-		n.set_meta("vel", r.randf_range(1.2,3.4))
-		nuvens.add_child(n)
-	# chuva/neve/cinzas
+		cm.albedo_color = cfg_n[0]; cm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		cm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		cm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		cm.set_meta("base", cfg_n[0])
+		nuvens_mats.append(cm)
+	var r := RandomNumberGenerator.new(); r.seed = 777
+	for i in 64:
+		var grupo := Node3D.new()
+		var camada_alta := i % 3 == 0
+		grupo.position = Vector3(r.randf_range(-2600,2600), r.randf_range(300,430) if camada_alta else r.randf_range(185,285), r.randf_range(-2600,2600))
+		var escala_g := r.randf_range(0.8,1.9) * (1.5 if camada_alta else 1.0)
+		var bolhas := r.randi_range(4,7)
+		for b in bolhas:
+			var n := MeshInstance3D.new()
+			var s := SphereMesh.new()
+			s.radius = r.randf_range(20,52)*escala_g; s.height = s.radius*1.15
+			s.radial_segments = 16; s.rings = 10
+			n.mesh = s
+			n.material_override = nuvens_mats[2] if b == 0 else (nuvens_mats[1] if b % 3 == 2 else nuvens_mats[0])
+			n.position = Vector3((float(b)-float(bolhas)/2.0)*r.randf_range(22,40)*escala_g + r.randf_range(-10,10),
+				(-7.0 if b == 0 else r.randf_range(-3,9))*escala_g, r.randf_range(-22,22)*escala_g)
+			n.scale = Vector3(1.35,0.42,1.0)
+			n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			grupo.add_child(n)
+		grupo.set_meta("vel", r.randf_range(1.4,3.8))
+		grupo.set_meta("idx", i)
+		nuvens.add_child(grupo)
+	_criar_aurora_e_estrelas()
+	# chuva/neve/cinzas/folhas
 	chuva = GPUParticles3D.new()
-	chuva.amount = 900; chuva.lifetime = 1.4; chuva.local_coords = false
+	chuva.amount = 900; chuva.lifetime = 1.5; chuva.local_coords = false
+	chuva.visibility_aabb = AABB(Vector3(-90,-60,-90), Vector3(180,130,180))
 	var ppm := ParticleProcessMaterial.new()
-	ppm.direction = Vector3(0.12,-1,0); ppm.spread = 4.0; ppm.initial_velocity_min = 34; ppm.initial_velocity_max = 48
+	ppm.direction = Vector3(0.12,-1,0); ppm.spread = 5.0; ppm.initial_velocity_min = 34; ppm.initial_velocity_max = 48
 	ppm.gravity = Vector3.ZERO; ppm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-	ppm.emission_box_extents = Vector3(70,4,70)
+	ppm.emission_box_extents = Vector3(75,4,75)
+	ppm.angular_velocity_min = -160; ppm.angular_velocity_max = 160
 	chuva.process_material = ppm
-	var quad := QuadMesh.new(); quad.size = Vector2(0.05,0.7)
-	quad.material = material_cor(Color(0.75,0.88,1),0,0.55)
+	var quad := QuadMesh.new(); quad.size = Vector2(0.06,0.75)
+	var quad_mat_chuva := material_cor(Color(0.75,0.88,1),0,0.55).duplicate() as StandardMaterial3D
+	quad_mat_chuva.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	quad.material = quad_mat_chuva
 	chuva.draw_pass_1 = quad
 	chuva.emitting = false
 	add_child(chuva)
@@ -350,6 +425,48 @@ func _criar_ambiente() -> void:
 	var cm2 := CylinderMesh.new(); cm2.top_radius = 1; cm2.bottom_radius = 1; cm2.height = 0.12; cm2.radial_segments = 40
 	indicador.mesh = cm2; indicador.visible = false
 	add_child(indicador)
+
+func _criar_aurora_e_estrelas() -> void:
+	# aurora boreal: cortinas aditivas onduladas (shader com TIME), visivel no norte ao entardecer/noite
+	aurora = Node3D.new(); add_child(aurora)
+	var cores_aurora := [Color(0.25,1,0.55), Color(0.2,0.85,0.95), Color(0.62,0.4,1)]
+	for i in 3:
+		var sh := Shader.new()
+		sh.code = "shader_type spatial;\nrender_mode unshaded, blend_add, depth_draw_never, cull_disabled;\nuniform vec4 cor : source_color = vec4(0.25,1.0,0.55,1.0);\nuniform float forca = 0.0;\nuniform float fase = 0.0;\nvoid vertex(){ VERTEX.z += sin(UV.x*9.0 + TIME*0.35 + fase)*46.0; VERTEX.y += sin(UV.x*5.0 - TIME*0.22 + fase)*20.0; }\nvoid fragment(){ float raios = 0.55 + 0.45*sin(UV.x*160.0 + sin(UV.x*23.0+TIME*0.4+fase)*3.0); float vert = pow(1.0-UV.y, 1.6) * smoothstep(0.0,0.16,1.0-UV.y); float borda = smoothstep(0.0,0.14,UV.x)*smoothstep(1.0,0.86,UV.x); float a = vert*borda*raios*forca; ALBEDO = cor.rgb; ALPHA = a; EMISSION = cor.rgb*a*1.6; }"
+		var m := ShaderMaterial.new(); m.shader = sh
+		m.set_shader_parameter("cor", cores_aurora[i])
+		m.set_shader_parameter("fase", float(i)*2.1)
+		m.set_shader_parameter("forca", 0.0)
+		var mi := MeshInstance3D.new()
+		var pm := PlaneMesh.new(); pm.size = Vector2(3400, 420 + i*130)
+		pm.subdivide_width = 64; pm.subdivide_depth = 1
+		pm.orientation = PlaneMesh.FACE_Z
+		mi.mesh = pm; mi.material_override = m
+		mi.position = Vector3(0, 330 + i*95, -i*260)
+		mi.rotation.x = -0.22 - i*0.08
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		aurora.add_child(mi)
+	aurora.visible = false
+	# estrelas: multimesh de esferinhas emissivas que acompanha o jogador
+	estrelas = MultiMeshInstance3D.new()
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var esfera_star := SphereMesh.new(); esfera_star.radius = 1.6; esfera_star.height = 3.2
+	esfera_star.radial_segments = 6; esfera_star.rings = 4
+	esfera_star.material = material_cor(Color(1,0.98,0.92), 2.4)
+	mm.mesh = esfera_star
+	var r := RandomNumberGenerator.new(); r.seed = 4242
+	mm.instance_count = 420
+	for i in 420:
+		var ang := r.randf()*TAU
+		var elev := r.randf_range(0.12,1.35)
+		var pos := Vector3(cos(ang)*cos(elev), sin(elev), sin(ang)*cos(elev)) * 1750.0
+		var esc := r.randf_range(0.5,1.7)
+		mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE*esc), pos))
+	estrelas.multimesh = mm
+	estrelas.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	estrelas.visible = false
+	add_child(estrelas)
 
 func caixa(pai: Node, pos: Vector3, tam: Vector3, mat: Material, rot_y := 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
@@ -369,6 +486,22 @@ func cilindro(pai: Node, pos: Vector3, raio: float, altura: float, mat: Material
 	mi.mesh = c; mi.material_override = mat; mi.position = pos; pai.add_child(mi)
 	return mi
 
+func cilindro_taper(pai: Node, pos: Vector3, r_topo: float, r_base: float, altura: float, mat: Material, seg := 14) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var c := CylinderMesh.new(); c.top_radius = r_topo; c.bottom_radius = r_base; c.height = altura; c.radial_segments = seg
+	mi.mesh = c; mi.material_override = mat; mi.position = pos; pai.add_child(mi)
+	return mi
+
+func cone(pai: Node, pos: Vector3, raio: float, altura: float, mat: Material, seg := 14) -> MeshInstance3D:
+	return cilindro_taper(pai, pos, 0.03, raio, altura, mat, seg)
+
+func toro(pai: Node, pos: Vector3, r_interno: float, r_externo: float, mat: Material) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var tm := TorusMesh.new(); tm.inner_radius = r_interno; tm.outer_radius = r_externo
+	tm.rings = 28; tm.ring_segments = 10
+	mi.mesh = tm; mi.material_override = mat; mi.position = pos; pai.add_child(mi)
+	return mi
+
 func colisao_caixa(pai: Node, pos: Vector3, tam: Vector3) -> void:
 	var sb := StaticBody3D.new(); sb.position = pos
 	var cs := CollisionShape3D.new(); var sh := BoxShape3D.new(); sh.size = tam; cs.shape = sh
@@ -380,46 +513,156 @@ func _criar_jogador() -> void:
 	player.floor_snap_length = 1.2
 	var cs := CollisionShape3D.new(); var cap := CapsuleShape3D.new(); cap.radius = 0.55; cap.height = 2.1
 	cs.shape = cap; cs.position.y = 1.05; player.add_child(cs)
-	corpo = Node3D.new(); corpo.scale = Vector3.ONE*1.28; player.add_child(corpo)
+	corpo = Node3D.new(); corpo.scale = Vector3.ONE*1.34; player.add_child(corpo)
 	camera_rig = Node3D.new(); add_child(camera_rig)
-	camera = Camera3D.new(); camera.fov = 58; camera.far = 2600
+	camera = Camera3D.new(); camera.fov = 56; camera.far = 2600; camera.near = 0.12
 	camera_rig.add_child(camera)
 	add_child(player)
 	_montar_corpo()
+
+func _montar_humanoide(pai: Node3D, cor: Color, cor2: Color, arma_tipo: String, detalhe: bool) -> Dictionary:
+	# humanoide articulado: quadril, torso, cabeca com cabelo/rosto, bracos e
+	# pernas em 2 segmentos com pivos nas juntas, capa e arma detalhada
+	var refs := {}
+	var pele := material_cor(Color(0.93,0.73,0.57))
+	var roupa := material_cor(cor.darkened(0.30))
+	var roupa_clara := material_cor(cor.lightened(0.12))
+	var metal := material_cor(Color(0.56,0.59,0.68))
+	metal.metallic = 0.38; metal.roughness = 0.38
+	var couro := material_cor(Color(0.34,0.22,0.13))
+	var escuro := material_cor(Color(0.20,0.19,0.27))
+	# pernas (pivo no quadril y=1.02, joelho no meio)
+	for lado in [-1,1]:
+		var perna := Node3D.new(); perna.position = Vector3(lado*0.21,1.02,0); pai.add_child(perna)
+		caixa(perna, Vector3(0,-0.26,0), Vector3(0.30,0.56,0.34), escuro)
+		esfera(perna, Vector3(0,-0.52,0.03), 0.17, metal, Vector3(1,0.8,1))
+		var canela := Node3D.new(); canela.position = Vector3(0,-0.52,0); perna.add_child(canela)
+		caixa(canela, Vector3(0,-0.24,0), Vector3(0.26,0.50,0.30), roupa)
+		caixa(canela, Vector3(0,-0.47,0.09), Vector3(0.30,0.16,0.52), couro) # bota
+		caixa(canela, Vector3(0,-0.40,0.30), Vector3(0.30,0.10,0.10), metal)
+		refs["perna_dir" if lado > 0 else "perna_esq"] = perna
+		refs["canela_dir" if lado > 0 else "canela_esq"] = canela
+	# quadril + cinto + fivela + saia de armadura
+	caixa(pai, Vector3(0,1.10,0), Vector3(0.66,0.30,0.44), escuro)
+	caixa(pai, Vector3(0,1.24,0), Vector3(0.72,0.16,0.50), couro)
+	caixa(pai, Vector3(0,1.24,0.27), Vector3(0.20,0.14,0.05), material_cor(Color(1,0.8,0.35),0.8))
+	for lado in [-1,1]:
+		var saia := caixa(pai, Vector3(lado*0.34,0.92,0), Vector3(0.30,0.42,0.46), roupa)
+		saia.rotation.z = lado*0.14
+	# torso: abdomen + peitoral afilado + detalhe central brilhante da classe
+	caixa(pai, Vector3(0,1.44,0), Vector3(0.60,0.34,0.40), roupa)
+	caixa(pai, Vector3(0,1.78,0), Vector3(0.80,0.52,0.48), roupa_clara)
+	caixa(pai, Vector3(0,1.82,0.25), Vector3(0.64,0.44,0.09), metal)
+	caixa(pai, Vector3(0,1.66,0.28), Vector3(0.50,0.10,0.06), metal)
+	esfera(pai, Vector3(0,1.90,0.31), 0.11, material_cor(cor2,2.2))
+	caixa(pai, Vector3(0,2.02,0), Vector3(0.56,0.14,0.40), couro) # gola
+	# capa em 2 segmentos (balanca ao andar)
+	var capa := Node3D.new(); capa.position = Vector3(0,2.02,-0.26); pai.add_child(capa)
+	var capa_mat := material_cor(cor.darkened(0.48))
+	caixa(capa, Vector3(0,-0.42,-0.05), Vector3(0.78,0.88,0.07), capa_mat)
+	var capa_baixo := Node3D.new(); capa_baixo.position = Vector3(0,-0.86,-0.05); capa.add_child(capa_baixo)
+	caixa(capa_baixo, Vector3(0,-0.38,-0.03), Vector3(0.86,0.80,0.06), capa_mat)
+	caixa(capa, Vector3(0,-0.06,0.02), Vector3(0.82,0.12,0.10), material_cor(cor2.darkened(0.15),0.5))
+	refs["capa"] = capa; refs["capa_baixo"] = capa_baixo
+	# bracos (pivo no ombro y=1.96, cotovelo no meio) + ombreiras
+	for lado in [-1,1]:
+		var braco := Node3D.new(); braco.position = Vector3(lado*0.50,1.96,0); pai.add_child(braco)
+		esfera(braco, Vector3(lado*0.06,0.05,0), 0.27, metal, Vector3(1.05,0.78,1.05))
+		esfera(braco, Vector3(lado*0.06,0.16,0), 0.17, material_cor(cor2,0.9), Vector3(1,0.6,1))
+		caixa(braco, Vector3(0,-0.27,0), Vector3(0.27,0.52,0.30), roupa)
+		var ante := Node3D.new(); ante.position = Vector3(0,-0.54,0); braco.add_child(ante)
+		caixa(ante, Vector3(0,-0.23,0), Vector3(0.24,0.48,0.27), metal)
+		esfera(ante, Vector3(0,-0.52,0), 0.15, pele)
+		braco.rotation.z = lado*0.10
+		refs["braco_dir" if lado > 0 else "braco_esq"] = braco
+		refs["ante_dir" if lado > 0 else "ante_esq"] = ante
+	# cabeca: rosto, cabelo em camadas, olhos, nariz, faixa da classe
+	var cabeca := Node3D.new(); cabeca.position = Vector3(0,2.14,0); pai.add_child(cabeca)
+	cilindro_taper(cabeca, Vector3(0,0.02,0), 0.13, 0.15, 0.22, pele, 10)
+	esfera(cabeca, Vector3(0,0.34,0), 0.335, pele, Vector3(0.92,1.04,0.96))
+	esfera(cabeca, Vector3(0,0.26,0.24), 0.20, pele, Vector3(0.95,0.8,0.75)) # queixo/bochechas
+	var cabelo := material_cor(cor.darkened(0.55).lerp(Color(0.16,0.12,0.14),0.55))
+	esfera(cabeca, Vector3(0,0.50,-0.05), 0.36, cabelo, Vector3(0.98,0.82,1.0))
+	caixa(cabeca, Vector3(0,0.16,-0.27), Vector3(0.56,0.62,0.16), cabelo) # cabelo atras
+	for lado in [-1,1]:
+		caixa(cabeca, Vector3(lado*0.31,0.28,-0.02), Vector3(0.13,0.5,0.34), cabelo)
+		esfera(cabeca, Vector3(lado*0.12,0.36,0.30), 0.045, material_cor(Color(0.10,0.08,0.14),0.4))
+		caixa(cabeca, Vector3(lado*0.12,0.45,0.31), Vector3(0.13,0.035,0.03), cabelo)
+	esfera(cabeca, Vector3(0,0.27,0.34), 0.05, pele)
+	caixa(cabeca, Vector3(0,0.15,0.30), Vector3(0.14,0.03,0.03), material_cor(Color(0.62,0.36,0.32)))
+	var faixa := toro(cabeca, Vector3(0,0.52,0), 0.30, 0.375, material_cor(cor,0.7))
+	faixa.rotation.x = -0.16
+	esfera(cabeca, Vector3(0,0.56,0.34), 0.07, material_cor(cor2,2.0))
+	refs["cabeca"] = cabeca
+	# arma detalhada por classe na mao direita (e segunda lamina p/ Duelista)
+	var mao_dir: Node3D = refs["ante_dir"]
+	refs["arma"] = _montar_arma(mao_dir, arma_tipo, cor, cor2)
+	if arma_tipo == "Lâminas":
+		_montar_arma(refs["ante_esq"], arma_tipo, cor, cor2)
+	elif arma_tipo == "Espada":
+		# escudo no braco esquerdo
+		var esc := cilindro_taper(refs["ante_esq"], Vector3(-0.24,-0.30,0.05), 0.52, 0.52, 0.10, metal, 20)
+		esc.rotation.z = PI/2
+		esfera(refs["ante_esq"], Vector3(-0.32,-0.30,0.05), 0.18, material_cor(cor,1.2), Vector3(0.6,1,1))
+	return refs
+
+func _montar_arma(mao: Node3D, tipo: String, cor: Color, cor2: Color) -> MeshInstance3D:
+	var grupo := Node3D.new(); grupo.position = Vector3(0,-0.55,0.05); mao.add_child(grupo)
+	var metal := material_cor(Color(0.85,0.88,0.95)); metal.metallic = 0.7; metal.roughness = 0.22
+	var brilho := material_cor(cor2, 2.0)
+	var couro := material_cor(Color(0.30,0.20,0.12))
+	var principal: MeshInstance3D
+	match tipo:
+		"Arco":
+			var arco := toro(grupo, Vector3(0,0.15,0.28), 0.78, 0.88, material_cor(Color(0.45,0.30,0.16)))
+			arco.rotation.z = PI/2
+			caixa(grupo, Vector3(0,0.15,-0.55), Vector3(0.025,1.72,0.025), material_cor(Color(0.92,0.92,0.88)))
+			var flecha := cilindro_taper(grupo, Vector3(0,0.15,0.30), 0.02, 0.02, 1.5, couro, 6)
+			flecha.rotation.x = PI/2
+			cone(grupo, Vector3(0,0.15,1.08), 0.07, 0.22, brilho, 8).rotation.x = PI/2
+			principal = arco
+		"Cajado":
+			var haste := cilindro_taper(grupo, Vector3(0,0.55,0.1), 0.045, 0.06, 2.3, couro, 10)
+			haste.rotation.x = 0.18
+			esfera(grupo, Vector3(0,1.82,0.31), 0.24, brilho)
+			var anel := toro(grupo, Vector3(0,1.82,0.31), 0.30, 0.36, metal)
+			anel.rotation.x = 0.5
+			for i in 3:
+				var papel := caixa(grupo, Vector3(-0.16+i*0.16,1.28,0.24), Vector3(0.13,0.42,0.02),
+					material_cor(Color(0.98,0.94,0.82),0.5))
+				papel.rotation.z = -0.18+i*0.18
+			principal = haste
+		_: # Espada / Laminas: lamina afilada com fio brilhante, guarda e pomo
+			var lam := 1.55 if tipo == "Espada" else 1.25
+			cilindro_taper(grupo, Vector3(0,0.02,0), 0.055, 0.065, 0.42, couro, 8)
+			esfera(grupo, Vector3(0,-0.26,0), 0.10, brilho)
+			caixa(grupo, Vector3(0,0.26,0), Vector3(0.52,0.09,0.14), metal)
+			esfera(grupo, Vector3(-0.28,0.26,0), 0.07, brilho)
+			esfera(grupo, Vector3(0.28,0.26,0), 0.07, brilho)
+			var lamina := caixa(grupo, Vector3(0,0.30+lam/2,0), Vector3(0.13,lam,0.045), metal)
+			caixa(grupo, Vector3(0,0.30+lam/2,0.035), Vector3(0.045,lam*0.94,0.02), brilho)
+			var ponta := cone(grupo, Vector3(0,0.30+lam+0.14,0), 0.085, 0.30, metal, 4)
+			ponta.scale.z = 0.4; ponta.rotation.y = PI/4
+			grupo.rotation.x = 0.55
+			principal = lamina
+	return principal
 
 func _montar_corpo() -> void:
 	for f in corpo.get_children(): f.queue_free()
 	var dados: Dictionary = CLASSES[classe_atual]
 	var cor: Color = dados.cor; var cor2: Color = dados.cor2
-	var pele := material_cor(Color(0.92,0.72,0.56))
-	var roupa := material_cor(cor.darkened(0.25))
-	var metal := material_cor(Color(0.72,0.75,0.8))
-	caixa(corpo, Vector3(-0.28,0.5,0), Vector3(0.34,1.0,0.38), material_cor(Color(0.22,0.2,0.28)))
-	caixa(corpo, Vector3(0.28,0.5,0), Vector3(0.34,1.0,0.38), material_cor(Color(0.22,0.2,0.28)))
-	caixa(corpo, Vector3(0,1.45,0), Vector3(0.85,1.05,0.5), roupa)
-	caixa(corpo, Vector3(0,1.5,0.28), Vector3(0.7,0.75,0.1), metal)
-	esfera(corpo, Vector3(0,2.32,0), 0.36, pele)
-	caixa(corpo, Vector3(0,2.58,-0.04), Vector3(0.78,0.28,0.78), material_cor(cor.darkened(0.4)))
-	# detalhes: olhos, ombreiras, cinto, botas e capa
-	esfera(corpo, Vector3(-0.13,2.36,0.34), 0.055, material_cor(Color(0.08,0.08,0.12)))
-	esfera(corpo, Vector3(0.13,2.36,0.34), 0.055, material_cor(Color(0.08,0.08,0.12)))
-	esfera(corpo, Vector3(-0.58,1.92,0), 0.3, metal, Vector3(1,0.72,1))
-	esfera(corpo, Vector3(0.58,1.92,0), 0.3, metal, Vector3(1,0.72,1))
-	caixa(corpo, Vector3(0,0.98,0), Vector3(0.9,0.18,0.56), material_cor(Color(0.32,0.2,0.1)))
-	caixa(corpo, Vector3(-0.28,0.09,0.08), Vector3(0.38,0.18,0.58), material_cor(Color(0.16,0.12,0.1)))
-	caixa(corpo, Vector3(0.28,0.09,0.08), Vector3(0.38,0.18,0.58), material_cor(Color(0.16,0.12,0.1)))
-	var capa := caixa(corpo, Vector3(0,1.35,-0.36), Vector3(0.86,1.65,0.09), material_cor(cor.darkened(0.45)))
-	capa.rotation.x = 0.16
-	caixa(corpo, Vector3(-0.62,1.45,0), Vector3(0.3,1.0,0.34), roupa)
-	braco_dir = Node3D.new(); braco_dir.position = Vector3(0.62,1.9,0); corpo.add_child(braco_dir)
-	caixa(braco_dir, Vector3(0,-0.45,0), Vector3(0.3,1.0,0.34), roupa)
-	arma_mesh = caixa(braco_dir, Vector3(0,-1.15,0.35), Vector3(0.12,1.7,0.28), material_cor(cor2, 1.6))
-	arma_mesh.rotation.x = 1.15
-	var luz := OmniLight3D.new(); luz.light_color = cor; luz.light_energy = 0.7; luz.omni_range = 7
-	luz.position = Vector3(0,2.2,0); corpo.add_child(luz)
-	var nome := Label3D.new(); nome.text = "Paulo  Nv " + str(nivel); nome.font_size = 42
-	nome.position = Vector3(0,3.15,0); nome.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	nome.modulate = Color.WHITE; nome.outline_size = 8
+	var refs := _montar_humanoide(corpo, cor, cor2, dados.arma, true)
+	braco_dir = refs["braco_dir"]; braco_esq = refs["braco_esq"]
+	antebraco_dir = refs["ante_dir"]; antebraco_esq = refs["ante_esq"]
+	perna_dir = refs["perna_dir"]; perna_esq = refs["perna_esq"]
+	canela_dir = refs["canela_dir"]; canela_esq = refs["canela_esq"]
+	cabeca_node = refs["cabeca"]; capa_node = refs["capa"]
+	arma_mesh = refs["arma"]
+	var luz := OmniLight3D.new(); luz.light_color = cor; luz.light_energy = 0.45; luz.omni_range = 7
+	luz.position = Vector3(0,2.3,0.4); corpo.add_child(luz)
+	var nome := Label3D.new(); nome.text = "Paulo  Nv " + str(nivel); nome.font_size = 44
+	nome.position = Vector3(0,3.25,0); nome.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	nome.modulate = Color.WHITE; nome.outline_size = 9
 	corpo.add_child(nome)
 
 func _aplicar_classe(c: String, curar := true) -> void:
@@ -433,6 +676,7 @@ func _teleportar(pos: Vector3, forcar_chunk := false) -> void:
 	pos.y = altura_em(pos.x,pos.z) + 1.2
 	player.global_position = pos
 	player.velocity = Vector3.ZERO
+	cam_pos_suave = Vector3.ZERO
 	chunk_atual = Vector2i(99999,99999)
 	if forcar_chunk: _atualizar_chunks(true)
 	var t := territorio_em(Vector2(pos.x,pos.z))
@@ -455,12 +699,58 @@ func _atualizar_chunks(forcar := false) -> void:
 			chunks[k].queue_free(); chunks.erase(k)
 	_atualizar_construcoes()
 
+func _cor_vertice_terreno(x: float, z: float, h: float, t: Dictionary) -> Color:
+	# variacao rica por vertice: manchas grandes, detalhe fino, encosta rochosa,
+	# praia dourada, fundo raso e caminhos de terra saindo das cidades
+	var mancha := 0.5 + 0.5*sin(x*0.016+sin(z*0.011)*2.4)*cos(z*0.014+sin(x*0.009)*2.0)
+	var fino := 0.5 + 0.5*sin(x*0.23)*sin(z*0.19+1.3)
+	var v := 0.86 + mancha*0.24 + fino*0.07
+	var cor := Color(v, v, v)
+	match t.chao:
+		"grama":
+			cor = Color(v*0.92, v*1.04, v*0.86).lerp(Color(v*1.08, v*1.02, v*0.62), mancha*0.45)
+		"folhas_ambar":
+			cor = Color(v*1.06, v*0.94, v*0.78).lerp(Color(v*0.9, v*0.72, v*0.55), fino*0.4)
+		"areia":
+			cor = Color(v*1.05, v*1.0, v*0.90).lerp(Color(v*0.98, v*0.88, v*0.70), mancha*0.55)
+		"neve":
+			cor = Color(v*0.96, v*0.99, v*1.05).lerp(Color(v*0.82, v*0.90, v*1.08), mancha*0.5)
+		"lama":
+			cor = Color(v*0.95, v*1.0, v*0.85).lerp(Color(v*0.7, v*0.78, v*0.6), fino*0.5)
+		"obsidiana":
+			cor = Color(v*0.95, v*0.88, v*1.05).lerp(Color(v*1.25, v*0.75, v*0.6), pow(mancha,3.0)*0.5)
+		"cristal":
+			cor = Color(v*0.98, v*0.94, v*1.08).lerp(Color(v*1.1, v*0.9, v*1.15), fino*0.45)
+	# encosta: rocha acinzentada conforme a inclinacao
+	var inclin := clampf((absf(altura_em(x+5,z)-altura_em(x-5,z)) + absf(altura_em(x,z+5)-altura_em(x,z-5))) / 14.0, 0.0, 1.0)
+	if inclin > 0.35 and t.chao != "areia":
+		cor = cor.lerp(Color(0.62,0.60,0.60), (inclin-0.35)*0.9)
+	# praia e fundo raso: areia dourada molhada perto da agua
+	if h < 2.0:
+		var praia := clampf((2.0-h)/3.5, 0.0, 1.0)
+		cor = cor.lerp(Color(1.12,0.94,0.64), praia*0.85)
+	if h < -1.5:
+		cor = cor.lerp(Color(0.45,0.62,0.60), clampf((-1.5-h)/7.0,0.0,0.8))
+	if h > 36.0:
+		cor = cor.lerp(Color(1.04,1.05,1.10), clampf((h-36.0)/26.0,0.0,0.85))
+	# caminhos de terra: raios saindo do centro das cidades + anel da praca
+	var pp := Vector2(x,z)
+	for c in CIDADES:
+		var d: float = pp.distance_to(c.pos)
+		if d < 185.0 and h > 1.5:
+			var ang := atan2(pp.y-c.pos.y, pp.x-c.pos.x)
+			var raio_path := pow(absf(sin(ang*4.0)), 14.0)
+			var mascara := raio_path * smoothstep(185.0, 70.0, d) * smoothstep(34.0, 52.0, d)
+			var anel := smoothstep(9.0, 2.0, absf(d-52.0)) * 0.7
+			cor = cor.lerp(Color(1.05,0.82,0.58), clampf(mascara+anel,0.0,0.85))
+	return cor
+
 func _criar_chunk(k: Vector2i) -> Node3D:
 	var raiz := Node3D.new()
 	var origem := Vector2(k.x*CHUNK, k.y*CHUNK)
 	var centro_p := origem + Vector2(CHUNK/2,CHUNK/2)
 	var t := territorio_em(centro_p)
-	var n := 13
+	var n := 17
 	var verts := PackedVector3Array(); var normais := PackedVector3Array()
 	var uvs := PackedVector2Array(); var cores := PackedColorArray(); var idx := PackedInt32Array()
 	var alturas := PackedFloat32Array()
@@ -473,12 +763,11 @@ func _criar_chunk(k: Vector2i) -> Node3D:
 			var hx := altura_em(x+4,z)-altura_em(x-4,z)
 			var hz := altura_em(x,z+4)-altura_em(x,z-4)
 			normais.append(Vector3(-hx/8.0,1,-hz/8.0).normalized())
-			uvs.append(Vector2(x/26.0,z/26.0))
-			var v := 1.02 + 0.14*sin(x*0.08)*cos(z*0.07)
-			var cor := Color(v,v,v)
-			if h < 1.2: cor = Color(0.95,0.88,0.66) # areia da praia
-			elif h > 34.0: cor = Color(1.05,1.05,1.08)
-			cores.append(cor)
+			# UV em escala mundial + leve rotacao por chunk p/ quebrar repeticao
+			var rot := float(abs(k.x*3+k.y*7) % 4) * PI/2.0
+			var uv := Vector2(x,z).rotated(rot) / 16.0
+			uvs.append(uv)
+			cores.append(_cor_vertice_terreno(x,z,h,t))
 	for iz in n-1:
 		for ix in n-1:
 			var a := iz*n+ix; var b := a+1; var c := a+n; var d := c+1
@@ -491,17 +780,23 @@ func _criar_chunk(k: Vector2i) -> Node3D:
 	var mi := MeshInstance3D.new(); mi.mesh = mesh
 	var m := StandardMaterial3D.new()
 	if tex.has(t.chao): m.albedo_texture = tex[t.chao]
-	var tint := Color(1.45,1.45,1.4)
+	# TINTS CORRIGIDOS: textura de areia/neve e quase branca; tint >1 estourava
+	# p/ branco e a nevoa/ambiente azulados tingiam de ciano. Agora areia e
+	# dourada (canal azul bem menor) e neve e branco-azulado suave.
+	var tint := Color(1.06,1.04,1.0)
 	match t.chao:
-		"neve": tint = Color(1.75,1.85,2.0)
-		"areia": tint = Color(1.8,1.6,1.25)
-		"obsidiana": tint = Color(1.7,1.45,1.9)
-		"grama": tint = Color(1.12,1.28,1.05)
-		"cristal": tint = Color(1.6,1.5,1.95)
+		"neve": tint = Color(0.97,1.01,1.05)
+		"areia": tint = Color(1.04,0.96,0.80)
+		"obsidiana": tint = Color(1.18,1.02,1.28)
+		"grama": tint = Color(0.88,0.97,0.85)
+		"cristal": tint = Color(1.08,1.0,1.30)
+		"folhas_ambar": tint = Color(1.10,0.96,0.80)
+		"lama": tint = Color(1.05,1.08,0.92)
 	m.albedo_color = tint
 	m.vertex_color_use_as_albedo = true
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.roughness = 0.96
+	m.roughness = 0.97
+	m.metallic = 0.0
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	mi.material_override = m
 	raiz.add_child(mi)
@@ -515,72 +810,255 @@ func _criar_chunk(k: Vector2i) -> Node3D:
 	_povoar_chunk(raiz, k, origem, t)
 	return raiz
 
+func _mesh_tufo_grama() -> ArrayMesh:
+	if grama_mesh: return grama_mesh
+	var verts := PackedVector3Array(); var normais := PackedVector3Array(); var uvs := PackedVector2Array()
+	for b in 9:
+		var ang := float(b)/9.0*TAU + sin(float(b)*12.9898)*0.6
+		var dir := Vector3(cos(ang),0,sin(ang))
+		var lado := Vector3(-sin(ang),0,cos(ang))
+		var base_c := dir*0.16
+		var alt: float = 0.85 + 0.45*fposmod(sin(float(b)*78.233)*43758.5453, 1.0)
+		var larg := 0.085
+		var ponta := base_c + dir*0.34 + Vector3(0,alt,0)
+		verts.append_array([base_c-lado*larg, base_c+lado*larg, ponta])
+		for i in 3: normais.append(Vector3.UP)
+		uvs.append_array([Vector2(0,0), Vector2(1,0), Vector2(0.5,1)])
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts; arr[Mesh.ARRAY_NORMAL] = normais; arr[Mesh.ARRAY_TEX_UV] = uvs
+	grama_mesh = ArrayMesh.new()
+	grama_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return grama_mesh
+
+func _material_grama(t: Dictionary) -> ShaderMaterial:
+	if grama_mats.has(t.nome): return grama_mats[t.nome]
+	var base := Color(0.18,0.44,0.15); var ponta := Color(0.58,0.88,0.36)
+	match t.nome:
+		"Floresta Âmbar": base = Color(0.42,0.24,0.06); ponta = Color(0.98,0.66,0.22)
+		"Pântano das Brumas": base = Color(0.10,0.22,0.13); ponta = Color(0.38,0.58,0.34)
+		"Tundra de Gelo Azul": base = Color(0.55,0.68,0.82); ponta = Color(0.92,0.97,1.0)
+		"Vale dos Cristais": base = Color(0.30,0.26,0.52); ponta = Color(0.68,0.60,0.98)
+		"Deserto de Vidro": base = Color(0.52,0.38,0.16); ponta = Color(0.92,0.76,0.42)
+		"Terras de Obsidiana": base = Color(0.16,0.10,0.22); ponta = Color(0.48,0.30,0.62)
+		"Arquipélago Flutuante de Zephyrn": base = Color(0.08,0.34,0.26); ponta = Color(0.36,0.90,0.70)
+	var sh := Shader.new()
+	sh.code = "shader_type spatial;\nrender_mode cull_disabled, diffuse_lambert, specular_disabled;\nuniform vec4 cor_base : source_color;\nuniform vec4 cor_ponta : source_color;\nuniform float vento = 1.0;\nvarying float alt;\nvoid vertex(){ alt = UV.y; vec4 w = MODEL_MATRIX * vec4(VERTEX,1.0); float bal = sin(TIME*1.9 + w.x*0.32 + w.z*0.26) * 0.16 * vento; VERTEX.x += bal*alt*alt; VERTEX.z += cos(TIME*1.35 + w.x*0.21) * 0.09 * vento * alt*alt; }\nvoid fragment(){ ALBEDO = mix(cor_base.rgb, cor_ponta.rgb, alt); ROUGHNESS = 1.0; }"
+	var m := ShaderMaterial.new(); m.shader = sh
+	m.set_shader_parameter("cor_base", base)
+	m.set_shader_parameter("cor_ponta", ponta)
+	grama_mats[t.nome] = m
+	return m
+
+func _dist_cidade_mais_perto(p: Vector2) -> float:
+	var d := 1e9
+	for c in CIDADES: d = minf(d, p.distance_to(c.pos))
+	return d
+
 func _povoar_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) -> void:
 	var r := RandomNumberGenerator.new()
 	r.seed = int(abs(k.x*73856093) ^ abs(k.y*19349663) ^ 20261217)
 	var centro_p := origem + Vector2(CHUNK/2,CHUNK/2)
-	var perto_cidade := false
-	for c in CIDADES:
-		if centro_p.distance_to(c.pos) < 260.0: perto_cidade = true
+	var perto_cidade := _dist_cidade_mais_perto(centro_p) < 300.0
+	# arvores: nunca dentro da cidade/praca (evita copa colada na camera = disco verde)
 	var qtd_arvores: int = [2,6,11,17][int(gfx.arvores)]
-	var qtd_grama: int = [4,16,34,58][int(gfx.vegetacao)]
-	if perto_cidade: qtd_arvores /= 2; qtd_grama /= 2
+	if t.nome in ["Deserto de Vidro","Terras de Obsidiana"]: qtd_arvores = maxi(1, qtd_arvores/2)
 	for i in qtd_arvores:
 		var x := origem.x + r.randf()*CHUNK; var z := origem.y + r.randf()*CHUNK
 		var h := altura_em(x,z)
-		if h < 1.0: continue
-		_criar_arvore(raiz, Vector3(x-(origem.x+CHUNK/2),h,z-(origem.y+CHUNK/2)), t, r)
+		if h < 1.2: continue
+		if _dist_cidade_mais_perto(Vector2(x,z)) < 132.0: continue
+		_criar_arvore(raiz, Vector3(x-(origem.x+CHUNK/2),h-0.15,z-(origem.y+CHUNK/2)), t, r)
+	# grama alta em tufos (MultiMesh, 1 draw call por chunk) balancando no shader
+	var qtd_grama: int = [50,190,380,640][int(gfx.vegetacao)]
+	if t.nome in ["Deserto de Vidro","Tundra de Gelo Azul","Terras de Obsidiana"]: qtd_grama = int(qtd_grama*0.38)
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = _mesh_tufo_grama()
+	var transforms := []
 	for i in qtd_grama:
 		var x := origem.x + r.randf()*CHUNK; var z := origem.y + r.randf()*CHUNK
 		var h := altura_em(x,z)
-		if h < 0.8: continue
-		var altura_grama := 0.55 if perto_cidade else r.randf_range(0.9,1.7) # opção C
-		var g := caixa(raiz, Vector3(x-(origem.x+CHUNK/2),h+altura_grama/2,z-(origem.y+CHUNK/2)),
-			Vector3(0.08,altura_grama,0.5), material(t.folha), r.randf()*TAU)
-		g.rotation.z = r.randf_range(-0.16,0.16)
-	for i in [1,3,6,9][int(gfx.vegetacao)]:
+		if h < 1.1: continue
+		var dc := _dist_cidade_mais_perto(Vector2(x,z))
+		if dc < 54.0: continue
+		var esc := r.randf_range(0.75,1.65) * (0.55 if dc < 120.0 else 1.0)
+		var basis := Basis(Vector3.UP, r.randf()*TAU).scaled(Vector3(esc, esc*r.randf_range(0.85,1.5), esc))
+		transforms.append(Transform3D(basis, Vector3(x-(origem.x+CHUNK/2), h-0.04, z-(origem.y+CHUNK/2))))
+	mm.instance_count = transforms.size()
+	for i in transforms.size(): mm.set_instance_transform(i, transforms[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = _material_grama(t)
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	raiz.add_child(mmi)
+	# flores coloridas (multimesh com cor por instancia)
+	var qtd_flores: int = [0,26,64,120][int(gfx.vegetacao)]
+	if t.nome in ["Deserto de Vidro","Terras de Obsidiana","Tundra de Gelo Azul"]: qtd_flores /= 3
+	if qtd_flores > 0:
+		var paleta := [Color(1,0.45,0.6), Color(1,0.85,0.35), Color(0.75,0.55,1), Color(1,1,1), Color(1,0.55,0.3)]
+		if t.nome == "Floresta Âmbar": paleta = [Color(1,0.6,0.2), Color(1,0.85,0.3), Color(0.95,0.4,0.25)]
+		var fmm := MultiMesh.new()
+		fmm.transform_format = MultiMesh.TRANSFORM_3D
+		fmm.use_colors = true
+		var fmesh := SphereMesh.new(); fmesh.radius = 0.13; fmesh.height = 0.2
+		fmesh.radial_segments = 8; fmesh.rings = 5
+		fmesh.material = material_cor(Color.WHITE, 0.35)
+		fmm.mesh = fmesh
+		var ftrans := []; var fcores := []
+		for i in qtd_flores:
+			var x := origem.x + r.randf()*CHUNK; var z := origem.y + r.randf()*CHUNK
+			var h := altura_em(x,z)
+			if h < 1.2 or _dist_cidade_mais_perto(Vector2(x,z)) < 56.0: continue
+			var esc := r.randf_range(0.8,1.7)
+			ftrans.append(Transform3D(Basis().scaled(Vector3.ONE*esc),
+				Vector3(x-(origem.x+CHUNK/2), h+r.randf_range(0.4,0.75), z-(origem.y+CHUNK/2))))
+			fcores.append(paleta[r.randi()%paleta.size()])
+		fmm.instance_count = ftrans.size()
+		for i in ftrans.size():
+			fmm.set_instance_transform(i, ftrans[i])
+			fmm.set_instance_color(i, fcores[i])
+		var fmmi := MultiMeshInstance3D.new()
+		fmmi.multimesh = fmm
+		fmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		raiz.add_child(fmmi)
+	# arbustos, pedras, cristais, cactos, lava, espuma da costa
+	for i in [2,5,9,14][int(gfx.vegetacao)]:
 		var x := origem.x + r.randf()*CHUNK; var z := origem.y + r.randf()*CHUNK
 		var h := altura_em(x,z)
-		if h < 0.5: continue
+		if h < 0.4: continue
 		var local := Vector3(x-(origem.x+CHUNK/2),h,z-(origem.y+CHUNK/2))
+		var dc := _dist_cidade_mais_perto(Vector2(x,z))
 		if t.nome == "Vale dos Cristais" or t.nome == "Arquipélago Flutuante de Zephyrn":
-			var cr := cilindro(raiz, local+Vector3(0,1.8,0), 0.55, 3.8, material("cristal",Color(0.8,0.7,1),0.25,0.7))
-			cr.rotation.z = r.randf_range(-0.35,0.35)
+			for j in 3:
+				var cr := cilindro_taper(raiz, local+Vector3(r.randf_range(-0.8,0.8),1.6,r.randf_range(-0.8,0.8)),
+					0.05, 0.5, r.randf_range(2.4,4.6), material("cristal",Color(0.85,0.75,1),0.2,0.9), 6)
+				cr.rotation.z = r.randf_range(-0.4,0.4); cr.rotation.x = r.randf_range(-0.25,0.25)
 		elif t.nome == "Deserto de Vidro":
-			cilindro(raiz, local+Vector3(0,1.4,0), 0.42, 2.8, material_cor(Color(0.25,0.55,0.3)))
-		elif t.nome == "Terras de Obsidiana" and r.randf() < 0.4:
-			esfera(raiz, local+Vector3(0,0.25,0), 1.1, material("obsidiana",Color(1,0.55,0.25),0.4,1.4), Vector3(1.6,0.35,1.6))
+			_criar_cacto(raiz, local, r)
+		elif t.nome == "Terras de Obsidiana" and r.randf() < 0.45:
+			esfera(raiz, local+Vector3(0,0.22,0), 1.15, material("obsidiana",Color(1,0.5,0.22),0.35,1.6), Vector3(1.7,0.32,1.7))
+			esfera(raiz, local+Vector3(0,0.3,0), 0.7, material_cor(Color(1,0.62,0.2),2.2), Vector3(1.5,0.3,1.5))
+		elif dc > 60.0 and r.randf() < 0.55:
+			# arbusto em camadas com variacao de cor
+			var folha_mat := material(t.folha, Color(0.85,0.95,0.85).lerp(Color(1.1,1.05,0.8), r.randf()))
+			esfera(raiz, local+Vector3(0,0.75,0), r.randf_range(0.9,1.5), folha_mat, Vector3(1.2,0.78,1.2))
+			esfera(raiz, local+Vector3(0.7,0.55,0.3), r.randf_range(0.55,0.9), folha_mat, Vector3(1.1,0.75,1.1))
+			esfera(raiz, local+Vector3(-0.65,0.6,-0.25), r.randf_range(0.5,0.85), folha_mat, Vector3(1.1,0.75,1.1))
 		else:
-			esfera(raiz, local+Vector3(0,0.5,0), r.randf_range(0.8,2.0), material("pedra"), Vector3(1,0.72,1))
-	# barris/caixas físicos perto de cidades
+			var pedra_mat := material("pedra", Color(0.85,0.86,0.9).lerp(Color(1.1,1.02,0.92), r.randf()))
+			var rocha := esfera(raiz, local+Vector3(0,0.45,0), r.randf_range(0.8,2.1), pedra_mat, Vector3(1.15,0.72,1))
+			rocha.rotation.y = r.randf()*TAU
+			esfera(raiz, local+Vector3(1.1,0.3,0.5), r.randf_range(0.4,0.8), pedra_mat, Vector3(1,0.7,1))
+	# espuma branca onde a terra encontra o mar
+	for i in 14:
+		var x := origem.x + r.randf()*CHUNK; var z := origem.y + r.randf()*CHUNK
+		var h := altura_em(x,z)
+		if h > -0.7 and h < 0.9:
+			var esp := esfera(raiz, Vector3(x-(origem.x+CHUNK/2),0.14,z-(origem.y+CHUNK/2)),
+				r.randf_range(1.4,3.2), material_cor(Color(1,1,1),0,0.5), Vector3(1.5,0.10,1.0))
+			esp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			esp.rotation.y = r.randf()*TAU
+	# barris/caixas fisicos perto de cidades (fora da praca)
 	if perto_cidade:
 		for i in 3:
-			_criar_barril(raiz, Vector3(r.randf_range(-50,50), 8, r.randf_range(-50,50)))
+			var bx := origem.x + r.randf()*CHUNK; var bz := origem.y + r.randf()*CHUNK
+			if _dist_cidade_mais_perto(Vector2(bx,bz)) < 58.0: continue
+			_criar_barril(raiz, Vector3(bx-(origem.x+CHUNK/2), altura_em(bx,bz)+1.2, bz-(origem.y+CHUNK/2)))
+
+func _criar_cacto(raiz: Node3D, local: Vector3, r: RandomNumberGenerator) -> void:
+	var verde := material_cor(Color(0.20,0.48,0.28))
+	var alt := r.randf_range(2.2,3.6)
+	cilindro_taper(raiz, local+Vector3(0,alt/2,0), 0.34, 0.42, alt, verde, 12)
+	esfera(raiz, local+Vector3(0,alt,0), 0.34, verde)
+	for sx in [-1,1]:
+		if r.randf() < 0.35: continue
+		var braco := cilindro_taper(raiz, local+Vector3(sx*0.62,alt*0.55,0), 0.2, 0.24, 1.1, verde, 10)
+		braco.rotation.z = sx*1.25
+		cilindro_taper(raiz, local+Vector3(sx*1.05,alt*0.55+0.55,0), 0.18, 0.22, 1.2, verde, 10)
+	esfera(raiz, local+Vector3(0,alt+0.38,0), 0.2, material_cor(Color(1,0.5,0.55),0.7))
 
 func _criar_arvore(raiz: Node3D, local: Vector3, t: Dictionary, r: RandomNumberGenerator) -> void:
 	var arv := Node3D.new(); arv.position = local; arv.rotation.y = r.randf()*TAU
-	var escala := r.randf_range(0.85,1.7)
+	var escala := r.randf_range(1.05,1.95)
 	arv.scale = Vector3.ONE*escala
 	raiz.add_child(arv)
-	var tronco := cilindro(arv, Vector3(0,2.2,0), 0.42, 4.4, material("casca"))
-	tronco.rotation.z = r.randf_range(-0.06,0.06)
-	for i in 3:
-		var galho := cilindro(arv, Vector3(r.randf_range(-0.8,0.8),4.2+i*0.5,r.randf_range(-0.8,0.8)), 0.16, 2.4, material("casca"))
-		galho.rotation.z = r.randf_range(0.5,1.0) * (1 if i%2==0 else -1)
-	var folha_mat := material(t.folha)
-	if t.nome == "Tundra de Gelo Azul":
-		for i in 3:
-			var cone := MeshInstance3D.new(); var cm := CylinderMesh.new()
-			cm.top_radius = 0.12; cm.bottom_radius = 2.3-i*0.55; cm.height = 2.8; cm.radial_segments = 14
-			cone.mesh = cm; cone.material_override = folha_mat; cone.position.y = 4.4+i*1.55
-			arv.add_child(cone)
+	var casca := material("casca", Color(0.9,0.85,0.8).lerp(Color(1.12,1.02,0.9), r.randf()))
+	if t.nome == "Deserto de Vidro":
+		# palmeira: tronco curvo em segmentos + frondes caidas + cocos
+		var p := Vector3.ZERO
+		var incl := r.randf_range(0.10,0.24)
+		for i in 5:
+			var seg := cilindro_taper(arv, p+Vector3(incl*i*i*0.16,0.85,0), 0.30-i*0.035, 0.36-i*0.035, 1.75, casca, 10)
+			seg.rotation.z = -incl*(0.4+i*0.32)
+			p += Vector3(incl*(i+0.6)*0.62, 1.62, 0)
+		var topo := p + Vector3(0,0.4,0)
+		var fronde_mat := material("folhagem_verde", Color(0.85,1.12,0.8))
+		for i in 11:
+			var ang := TAU*float(i)/11.0 + r.randf_range(-0.15,0.15)
+			var fr := caixa(arv, topo+Vector3(cos(ang)*1.85,0.55,sin(ang)*1.85), Vector3(4.3,0.12,1.30), fronde_mat)
+			fr.rotation.y = -ang
+			fr.rotation.z = cos(ang)*0.52
+			fr.rotation.x = -sin(ang)*0.52
+		for i in 4:
+			esfera(arv, topo+Vector3(r.randf_range(-0.5,0.5),-0.35,r.randf_range(-0.5,0.5)), 0.30, material_cor(Color(0.42,0.30,0.16)))
+		colisao_caixa(arv, Vector3(0,2.4,0), Vector3(1.0,4.8,1.0))
+		return
+	# tronco afilado com raizes e galhos
+	cilindro_taper(arv, Vector3(0,2.5,0), 0.30, 0.58, 5.0, casca, 12)
+	for i in 4:
+		var ang := TAU*float(i)/4.0 + r.randf()*0.6
+		var raiz_m := cilindro_taper(arv, Vector3(cos(ang)*0.62,0.35,sin(ang)*0.62), 0.10, 0.24, 1.5, casca, 8)
+		raiz_m.rotation.z = cos(ang)*0.85
+		raiz_m.rotation.x = -sin(ang)*0.85
+	var retorcida: bool = t.nome in ["Pântano das Brumas","Terras de Obsidiana"]
+	for i in 5:
+		var ang := TAU*float(i)/5.0 + r.randf_range(-0.4,0.4)
+		var galho := cilindro_taper(arv, Vector3(cos(ang)*1.05,4.6+i*0.42,sin(ang)*1.05), 0.05, 0.17, 2.9, casca, 8)
+		galho.rotation.z = cos(ang)*(0.95 if retorcida else 0.72)
+		galho.rotation.x = -sin(ang)*(0.95 if retorcida else 0.72)
+	if t.nome in ["Tundra de Gelo Azul","Vale dos Cristais"]:
+		# pinheiro: camadas de cone verde-azulado com neve por cima
+		var pinho := material(t.folha, Color(0.72,0.95,0.92))
+		var neve_mat := material("neve", Color(0.96,0.98,1.05))
+		for i in 4:
+			var raio_c := 2.75-i*0.58
+			cone(arv, Vector3(0,4.3+i*1.65,0), raio_c, 3.1, pinho, 16)
+			cone(arv, Vector3(0,4.85+i*1.65,0), raio_c*0.72, 2.2, neve_mat, 16)
+		esfera(arv, Vector3(0,11.4,0), 0.34, material_cor(Color(0.75,0.9,1),1.4))
 	elif t.nome == "Terras de Obsidiana":
-		esfera(arv, Vector3(0,5.6,0), 1.7, material_cor(Color(0.16,0.13,0.16)), Vector3(1.25,0.8,1.25))
+		# arvore morta com brasas
+		for i in 4:
+			esfera(arv, Vector3(r.randf_range(-1.6,1.6),5.6+r.randf_range(0,1.6),r.randf_range(-1.6,1.6)),
+				0.22, material_cor(Color(1,0.5,0.2),2.4))
+		esfera(arv, Vector3(0,0.4,0), 1.15, material("obsidiana",Color(1.1,0.85,1.15)), Vector3(1.3,0.5,1.3))
+	elif t.nome == "Pântano das Brumas":
+		var folha_mat := material(t.folha, Color(0.8,0.95,0.78))
+		esfera(arv, Vector3(0,6.6,0), 2.5, folha_mat, Vector3(1.3,0.62,1.3))
+		esfera(arv, Vector3(1.7,5.9,0.6), 1.6, folha_mat, Vector3(1.2,0.6,1.2))
+		esfera(arv, Vector3(-1.6,6.1,-0.5), 1.5, folha_mat, Vector3(1.2,0.6,1.2))
+		# musgo pendurado + cogumelos brilhantes
+		for i in 7:
+			var ang := r.randf()*TAU
+			caixa(arv, Vector3(cos(ang)*r.randf_range(1.2,2.6),4.9,sin(ang)*r.randf_range(1.2,2.6)),
+				Vector3(0.16,r.randf_range(1.2,2.2),0.16), material_cor(Color(0.35,0.55,0.32)))
+		for i in 3:
+			esfera(arv, Vector3(r.randf_range(-0.9,0.9),0.35,r.randf_range(-0.9,0.9)), 0.26,
+				material_cor(Color(0.45,0.95,0.8),1.8), Vector3(1,0.62,1))
 	else:
-		esfera(arv, Vector3(0,5.9,0), 2.45, folha_mat, Vector3(1.15,0.92,1.15))
-		esfera(arv, Vector3(1.35,5.0,0.5), 1.65, folha_mat)
-		esfera(arv, Vector3(-1.3,5.2,-0.4), 1.55, folha_mat)
-	colisao_caixa(arv, Vector3(0,2.2,0), Vector3(1.0,4.4,1.0))
+		# copa em camadas: varias esferas com tons diferentes (nunca um disco liso)
+		var tons := [Color(0.82,0.98,0.80), Color(1.0,1.08,0.88), Color(1.14,1.10,0.82), Color(0.92,1.02,0.92)]
+		if t.nome == "Floresta Âmbar":
+			tons = [Color(1.18,0.92,0.62), Color(1.28,1.02,0.66), Color(1.05,0.80,0.55), Color(1.22,1.10,0.78)]
+		esfera(arv, Vector3(0,7.0,0), 2.7, material(t.folha, tons[1]), Vector3(1.18,0.9,1.18))
+		esfera(arv, Vector3(0,8.35,0), 1.95, material(t.folha, tons[2]), Vector3(1.1,0.85,1.1))
+		for i in 5:
+			var ang := TAU*float(i)/5.0 + r.randf_range(-0.35,0.35)
+			esfera(arv, Vector3(cos(ang)*2.05,5.9+r.randf_range(-0.3,0.55),sin(ang)*2.05),
+				r.randf_range(1.35,1.85), material(t.folha, tons[i%4]), Vector3(1.12,0.82,1.12))
+		if t.nome == "Arquipélago Flutuante de Zephyrn":
+			esfera(arv, Vector3(0,9.6,0), 0.42, material("cristal",Color(0.7,1,0.9),0.2,1.4))
+	colisao_caixa(arv, Vector3(0,2.5,0), Vector3(1.1,5.0,1.1))
 
 func _criar_barril(pai: Node, pos: Vector3) -> RigidBody3D:
 	var rb := RigidBody3D.new(); rb.position = pos; rb.mass = 8
@@ -616,41 +1094,140 @@ func _criar_cidade(c: Dictionary) -> Node3D:
 	var base_y := altura_em(c.pos.x,c.pos.y)
 	raiz.position = Vector3(c.pos.x, base_y, c.pos.y)
 	add_child(raiz)
-	# praça de pedra (opção C: pedra na cidade)
-	var praca := cilindro(raiz, Vector3(0,0.18,0), 46, 0.36, material("paralelepipedo"))
-	praca.scale.z = 0.82
-	# fonte
-	cilindro(raiz, Vector3(0,0.8,0), 5.2, 1.2, material("pedra"))
-	cilindro(raiz, Vector3(0,1.45,0), 4.6, 0.25, material("agua",Color(0.6,0.85,1),0.15,0.25))
-	cilindro(raiz, Vector3(0,3.2,0), 0.5, 4.2, material("pedra"))
-	esfera(raiz, Vector3(0,5.6,0), 1.1, material_cor(cont.cor,0.8))
+	var pedra := material("paralelepipedo", Color(1.08,1.05,1.0))
+	var pedra_escura := material("paralelepipedo", Color(0.72,0.74,0.82))
+	# praca: disco de pedra + aneis concentricos + raios + borda
+	var praca := cilindro(raiz, Vector3(0,0.16,0), 47, 0.34, pedra)
+	praca.scale.z = 0.86
+	for raio_anel in [14.0, 26.0, 38.0]:
+		var anel := toro(raiz, Vector3(0,0.36,0), raio_anel-0.55, raio_anel+0.55, pedra_escura)
+		anel.scale = Vector3(1,0.32,0.86)
+	var borda := toro(raiz, Vector3(0,0.42,0), 45.6, 47.2, material_cor(cont.cor.darkened(0.1),0.25))
+	borda.scale = Vector3(1,0.4,0.86)
+	for i in 8:
+		var ang := TAU*float(i)/8.0
+		var raio_path := caixa(raiz, Vector3(cos(ang)*24,0.35,sin(ang)*24*0.86), Vector3(46,0.10,2.6), pedra_escura)
+		raio_path.rotation.y = -ang
+	# fonte com borda, agua animada, jatos de particulas e estatua
+	cilindro(raiz, Vector3(0,0.75,0), 6.0, 1.5, material("pedra", Color(1.1,1.08,1.02)))
+	var borda_fonte := toro(raiz, Vector3(0,1.52,0), 5.35, 6.15, pedra)
+	borda_fonte.scale.y = 0.55
+	var agua_fonte := cilindro(raiz, Vector3(0,1.42,0), 5.35, 0.22, material("agua",Color(0.55,0.85,1.05),0.12,0.35))
+	agua_fonte.set_meta("agua_fonte", true)
+	cilindro_taper(raiz, Vector3(0,3.1,0), 0.42, 0.75, 3.4, material("pedra"))
+	cilindro(raiz, Vector3(0,4.95,0), 2.15, 0.4, pedra)
+	cilindro(raiz, Vector3(0,5.22,0), 1.9, 0.18, material("agua",Color(0.6,0.9,1.05),0.12,0.4))
+	esfera(raiz, Vector3(0,6.35,0), 0.85, material_cor(cont.cor,1.1))
+	cone(raiz, Vector3(0,7.55,0), 0.42, 1.5, material_cor(Color(1,0.85,0.45),1.2))
+	var jato := GPUParticles3D.new()
+	jato.amount = [24,60,110,170][int(gfx.particulas)]
+	jato.lifetime = 1.15; jato.local_coords = false
+	jato.visibility_aabb = AABB(Vector3(-9,-2,-9), Vector3(18,16,18))
+	var jppm := ParticleProcessMaterial.new()
+	jppm.direction = Vector3(0,1,0); jppm.spread = 13.0
+	jppm.initial_velocity_min = 7.5; jppm.initial_velocity_max = 10.5
+	jppm.gravity = Vector3(0,-13,0)
+	jppm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	jppm.emission_sphere_radius = 0.7
+	jppm.scale_min = 0.7; jppm.scale_max = 1.3
+	jato.process_material = jppm
+	var jquad := QuadMesh.new(); jquad.size = Vector2(0.17,0.42)
+	var jquad_mat := material_cor(Color(0.75,0.92,1),0.7,0.75).duplicate() as StandardMaterial3D
+	jquad_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	jquad.material = jquad_mat
+	jato.draw_pass_1 = jquad
+	jato.position = Vector3(0,5.5,0)
+	raiz.add_child(jato)
+	# casas em anel olhando p/ praca
 	var r := RandomNumberGenerator.new(); r.seed = int(c.pos.x) ^ int(c.pos.y)
 	var qtd := 16 if c.capital else 9
 	for i in qtd:
-		var ang := TAU*float(i)/float(qtd) + r.randf_range(-0.12,0.12)
-		var dist := r.randf_range(58,118) if c.capital else r.randf_range(48,88)
+		var ang := TAU*float(i)/float(qtd) + r.randf_range(-0.10,0.10)
+		var dist := r.randf_range(64,122) if c.capital else r.randf_range(56,94)
 		_criar_casa(raiz, Vector3(cos(ang)*dist,0,sin(ang)*dist), cont, r, c.capital and i==0)
 	if c.capital:
-		_criar_castelo(raiz, Vector3(0,0,-150), cont)
-	# bandeiras, lanternas, NPCs, forja
+		_criar_castelo(raiz, Vector3(0,0,-168), cont)
+	# bancas de mercado, bancos, floreiras, cercas, caixas e barris
+	for i in 4:
+		var ang3 := TAU*float(i)/4.0 + 0.42
+		var pos_banca := Vector3(cos(ang3)*34,0,sin(ang3)*34*0.86)
+		var banca := Node3D.new(); banca.position = pos_banca; banca.rotation.y = -ang3+PI/2
+		raiz.add_child(banca)
+		caixa(banca, Vector3(0,1.15,0), Vector3(5.4,0.35,2.6), material("madeira"))
+		caixa(banca, Vector3(0,0.55,0), Vector3(5.0,0.9,2.2), material("madeira_escura"))
+		for sx in [-2.5,2.5]:
+			cilindro(banca, Vector3(sx,2.0,-1.05), 0.13, 4.0, material("madeira_escura"))
+			cilindro(banca, Vector3(sx,2.0,1.05), 0.13, 4.0, material("madeira_escura"))
+		for faixa_i in 5:
+			var toldo := caixa(banca, Vector3(-2.4+faixa_i*1.2,4.25,0), Vector3(1.24,0.14,3.5),
+				material_cor(cont.cor if faixa_i%2==0 else Color(0.96,0.92,0.84)))
+			toldo.rotation.x = 0.30
+		for j in 7:
+			esfera(banca, Vector3(r.randf_range(-2.3,2.3),1.62,r.randf_range(-0.8,0.8)), 0.34,
+				material_cor([Color(1,0.5,0.3),Color(1,0.8,0.35),Color(0.55,0.85,0.4),Color(0.8,0.5,1)][j%4]))
+	for i in 6:
+		var ang4 := TAU*float(i)/6.0 + 0.26
+		var pos_banco := Vector3(cos(ang4)*19,0,sin(ang4)*19*0.86)
+		var banco := caixa(raiz, pos_banco+Vector3(0,0.85,0), Vector3(3.6,0.22,1.0), material("madeira"))
+		banco.rotation.y = -ang4
+		caixa(raiz, pos_banco+Vector3(0,0.4,0), Vector3(3.2,0.8,0.7), material("pedra"))
+		# floreira com flores
+		var pos_flor := Vector3(cos(ang4+0.5)*42,0,sin(ang4+0.5)*42*0.86)
+		cilindro_taper(raiz, pos_flor+Vector3(0,0.65,0), 1.5, 1.15, 1.3, material("pedra"), 12)
+		esfera(raiz, pos_flor+Vector3(0,1.55,0), 1.35, material("folhagem_verde",Color(0.95,1.1,0.9)), Vector3(1.15,0.62,1.15))
+		for j in 6:
+			esfera(raiz, pos_flor+Vector3(r.randf_range(-1.1,1.1),1.95,r.randf_range(-1.1,1.1)), 0.24,
+				material_cor([Color(1,0.5,0.62),Color(1,0.85,0.4),Color(0.85,0.6,1)][j%3],0.7))
+	for i in 10:
+		var ang5 := r.randf()*TAU
+		var pos_caixa := Vector3(cos(ang5)*r.randf_range(48,58),0,sin(ang5)*r.randf_range(42,52))
+		var cx := caixa(raiz, pos_caixa+Vector3(0,0.85,0), Vector3(1.7,1.7,1.7), material("madeira"))
+		cx.rotation.y = r.randf()*TAU
+		if i % 3 == 0:
+			var cx2 := caixa(raiz, pos_caixa+Vector3(0.3,2.4,0.2), Vector3(1.25,1.25,1.25), material("madeira_escura"))
+			cx2.rotation.y = r.randf()*TAU
+	# bandeiras ondulando + lanternas com poste, vidro quente e luz
 	for i in 6:
 		var ang2 := TAU*float(i)/6.0
-		var pos := Vector3(cos(ang2)*40,0,sin(ang2)*40)
-		cilindro(raiz, pos+Vector3(0,4,0), 0.14, 8, material("madeira_escura"))
-		var band := caixa(raiz, pos+Vector3(1.5,7.2,0), Vector3(3,1.7,0.08), material_cor(cont.cor,0.25))
+		var pos := Vector3(cos(ang2)*40,0,sin(ang2)*40*0.86)
+		cilindro_taper(raiz, pos+Vector3(0,0.5,0), 0.55, 0.75, 1.0, material("pedra"), 10)
+		cilindro(raiz, pos+Vector3(0,4.4,0), 0.15, 8.8, material("madeira_escura"))
+		esfera(raiz, pos+Vector3(0,9.05,0), 0.30, material_cor(Color(1,0.82,0.4),1.4))
+		var band := caixa(raiz, pos+Vector3(1.65,8.05,0), Vector3(3.3,1.85,0.08), material_cor(cont.cor,0.35))
+		caixa(band, Vector3(0,0,0.06), Vector3(3.3,0.5,0.03), material_cor(Color(0.97,0.93,0.85),0.3))
+		esfera(band, Vector3(-0.7,0,0.08), 0.42, material_cor(Color(1,0.85,0.45),1.0), Vector3(1,1,0.25))
 		band.set_meta("bandeira", true)
-		var luz := OmniLight3D.new(); luz.light_color = Color(1,0.78,0.45); luz.light_energy = 0.9; luz.omni_range = 16
-		luz.position = pos+Vector3(0,5.6,0); raiz.add_child(luz)
-		esfera(raiz, pos+Vector3(0,5.6,0), 0.42, material_cor(Color(1,0.8,0.45),2.2))
-	_criar_npc(raiz, Vector3(10,0,8), cont.rainha if c.capital else "Guarda da Vila", cont.cor)
-	_criar_npc(raiz, Vector3(-12,0,10), "Ferreiro(a) — Forja [F]", Color(1,0.6,0.25))
-	_criar_npc(raiz, Vector3(16,0,-10), "Mercador(a)", Color(0.5,0.9,0.6))
-	_criar_npc(raiz, Vector3(-18,0,-8), "Curandeiro(a)", Color(0.6,0.85,1))
-	var rotulo := Label3D.new(); rotulo.text = c.nome; rotulo.font_size = 96
-	rotulo.position = Vector3(0,24,0); rotulo.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		# lanterna pendurada
+		var braco_l := caixa(raiz, pos+Vector3(-0.85,6.6,0), Vector3(1.9,0.16,0.16), material("madeira_escura"))
+		braco_l.rotation.y = -ang2
+		var pos_luz := pos + Vector3(cos(ang2+PI/2)*0.0,0,0) + Vector3(-1.7*cos(ang2),6.0,-1.7*sin(ang2)*0.0)
+		caixa(raiz, pos+Vector3(-1.7,6.05,0), Vector3(0.72,0.95,0.72), material_cor(Color(1,0.78,0.42),2.6))
+		cone(raiz, pos+Vector3(-1.7,6.85,0), 0.72, 0.7, material("madeira_escura"), 4).rotation.y = PI/4
+		var luz := OmniLight3D.new(); luz.light_color = Color(1,0.76,0.44); luz.light_energy = 1.05; luz.omni_range = 19
+		luz.position = pos+Vector3(-1.7,6.05,0); raiz.add_child(luz)
+	_criar_npc(raiz, Vector3(10,0.35,9), cont.rainha if c.capital else "Guarda da Vila", cont.cor)
+	_criar_npc(raiz, Vector3(-13,0.35,11), "Ferreiro(a) — Forja [F]", Color(1,0.6,0.25))
+	_criar_npc(raiz, Vector3(17,0.35,-11), "Mercador(a)", Color(0.5,0.9,0.6))
+	_criar_npc(raiz, Vector3(-19,0.35,-9), "Curandeiro(a)", Color(0.6,0.85,1))
+	var rotulo := Label3D.new(); rotulo.text = c.nome; rotulo.font_size = 92
+	rotulo.position = Vector3(0,26,0); rotulo.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	rotulo.modulate = Color(1,0.92,0.7); rotulo.outline_size = 14
 	raiz.add_child(rotulo)
 	return raiz
+
+func _janela_casa(casa: Node3D, pos: Vector3, rot_y: float) -> void:
+	var jan := Node3D.new(); jan.position = pos; jan.rotation.y = rot_y; casa.add_child(jan)
+	caixa(jan, Vector3(0,0,0), Vector3(1.9,2.3,0.18), material("madeira_escura"))
+	caixa(jan, Vector3(0,0,0.08), Vector3(1.55,1.95,0.12), material_cor(Color(1,0.80,0.42),2.1))
+	caixa(jan, Vector3(0,0,0.16), Vector3(0.12,1.95,0.05), material("madeira_escura"))
+	caixa(jan, Vector3(0,0,0.16), Vector3(1.55,0.12,0.05), material("madeira_escura"))
+	caixa(jan, Vector3(0,1.28,0.12), Vector3(2.2,0.22,0.42), material("madeira"))
+	caixa(jan, Vector3(0,-1.32,0.22), Vector3(2.1,0.34,0.55), material("madeira"))
+	for i in 4:
+		esfera(jan, Vector3(-0.75+i*0.5,-1.02,0.30), 0.20,
+			material_cor([Color(1,0.5,0.62),Color(1,0.85,0.4),Color(0.95,0.45,0.35)][i%3],0.8))
+	for sx in [-1,1]:
+		caixa(jan, Vector3(sx*1.28,0,0.05), Vector3(0.55,2.1,0.10), material("madeira"))
 
 func _criar_casa(raiz: Node3D, pos: Vector3, cont: Dictionary, r: RandomNumberGenerator, grande := false) -> void:
 	var casa := Node3D.new(); casa.position = pos
@@ -659,43 +1236,154 @@ func _criar_casa(raiz: Node3D, pos: Vector3, cont: Dictionary, r: RandomNumberGe
 	var larg := r.randf_range(11,16) * (1.5 if grande else 1.0)
 	var alt := r.randf_range(7,11) * (1.4 if grande else 1.0)
 	var prof := r.randf_range(10,14)
-	caixa(casa, Vector3(0,alt/2,0), Vector3(larg,alt,prof), material(cont.parede))
-	var telhado := MeshInstance3D.new(); var prism := PrismMesh.new()
-	prism.size = Vector3(larg+2.2, alt*0.62, prof+2.2)
-	telhado.mesh = prism; telhado.material_override = material(cont.telhado)
-	telhado.position.y = alt + alt*0.31; telhado.rotation.y = PI/2
-	casa.add_child(telhado)
-	caixa(casa, Vector3(0,2.1,prof/2+0.12), Vector3(2.2,4.2,0.24), material("madeira_escura"))
+	var parede := material(cont.parede, Color(1.05,1.02,0.98).lerp(Color(1.14,1.06,0.94), r.randf()))
+	var viga := material("madeira_escura")
+	# fundacao de pedra + paredes + vigas de madeira (enxaimel)
+	caixa(casa, Vector3(0,0.65,0), Vector3(larg+0.9,1.3,prof+0.9), material("pedra",Color(1.05,1.04,1.0)))
+	caixa(casa, Vector3(0,alt/2+0.8,0), Vector3(larg,alt,prof), parede)
 	for sx in [-1,1]:
-		caixa(casa, Vector3(sx*larg*0.3,alt*0.58,prof/2+0.12), Vector3(1.7,2.0,0.2),
-			material_cor(Color(1,0.82,0.45),1.8))
-	caixa(casa, Vector3(larg*0.32,alt+2.2,-prof*0.2), Vector3(1.4,4.4,1.4), material(cont.parede))
-	colisao_caixa(casa, Vector3(0,alt/2,0), Vector3(larg,alt,prof))
+		for sz in [-1,1]:
+			caixa(casa, Vector3(sx*(larg/2-0.12),alt/2+0.8,sz*(prof/2-0.12)), Vector3(0.5,alt,0.5), viga)
+		caixa(casa, Vector3(sx*larg*0.24,alt/2+0.8,prof/2+0.06), Vector3(0.34,alt,0.16), viga)
+	caixa(casa, Vector3(0,alt*0.52+0.8,prof/2+0.06), Vector3(larg,0.42,0.16), viga)
+	caixa(casa, Vector3(0,alt+0.72,prof/2+0.06), Vector3(larg+0.4,0.5,0.2), viga)
+	caixa(casa, Vector3(0,1.45,prof/2+0.06), Vector3(larg,0.42,0.16), viga)
+	# telhado com beiral, cumeeira e acabamento
+	var telhado := MeshInstance3D.new(); var prism := PrismMesh.new()
+	prism.size = Vector3(larg+3.0, alt*0.66, prof+3.0)
+	telhado.mesh = prism; telhado.material_override = material(cont.telhado, Color(1.06,1.04,1.0))
+	telhado.position.y = alt + 0.8 + alt*0.33; telhado.rotation.y = PI/2
+	casa.add_child(telhado)
+	var cume := cilindro(casa, Vector3(0,alt+0.8+alt*0.66,0), 0.34, larg+3.1, viga)
+	cume.rotation.z = PI/2
+	for sx in [-1,1]:
+		esfera(casa, Vector3(sx*(larg/2+1.55),alt+0.8+alt*0.66,0), 0.42, material_cor(cont.cor,0.8))
+		var beiral := caixa(casa, Vector3(0,alt+0.95,sx*(prof/2+1.35)), Vector3(larg+3.0,0.24,0.5), viga)
+	# porta com moldura, macaneta, degrau e lampada
+	caixa(casa, Vector3(0,2.85,prof/2+0.10), Vector3(3.0,4.9,0.26), viga)
+	caixa(casa, Vector3(0,2.75,prof/2+0.24), Vector3(2.35,4.35,0.22), material("madeira"))
+	caixa(casa, Vector3(0,3.9,prof/2+0.38), Vector3(1.1,1.1,0.08), material_cor(Color(1,0.82,0.45),1.9))
+	esfera(casa, Vector3(0.82,2.7,prof/2+0.48), 0.16, material_cor(Color(1,0.82,0.4),1.2))
+	caixa(casa, Vector3(0,0.35,prof/2+1.05), Vector3(3.6,0.7,2.0), material("pedra"))
+	caixa(casa, Vector3(2.05,4.6,prof/2+0.45), Vector3(0.55,0.72,0.55), material_cor(Color(1,0.78,0.42),2.6))
+	cone(casa, Vector3(2.05,5.25,prof/2+0.45), 0.55, 0.55, viga, 4).rotation.y = PI/4
+	# janelas quentes frente/lados/fundos + segundo andar
+	for sx in [-1,1]:
+		_janela_casa(casa, Vector3(sx*larg*0.31,alt*0.40+0.8,prof/2+0.10), 0)
+		_janela_casa(casa, Vector3(sx*(larg/2+0.10),alt*0.52+0.8,0), sx*PI/2)
+		if alt > 8.5:
+			_janela_casa(casa, Vector3(sx*larg*0.28,alt*0.80+0.8,prof/2+0.10), 0)
+	# chamine com fumaca leve
+	var pos_chamine := Vector3(larg*0.32,alt+2.6,-prof*0.2)
+	caixa(casa, pos_chamine, Vector3(1.5,4.8,1.5), material(cont.parede,Color(0.92,0.9,0.88)))
+	caixa(casa, pos_chamine+Vector3(0,2.55,0), Vector3(1.9,0.4,1.9), material("pedra"))
+	var fumaca := GPUParticles3D.new()
+	fumaca.amount = [6,14,24,36][int(gfx.particulas)]
+	fumaca.lifetime = 3.4; fumaca.local_coords = false
+	fumaca.visibility_aabb = AABB(Vector3(-8,-2,-8), Vector3(16,20,16))
+	var fppm := ParticleProcessMaterial.new()
+	fppm.direction = Vector3(0.22,1,0.08); fppm.spread = 9.0
+	fppm.initial_velocity_min = 1.7; fppm.initial_velocity_max = 2.7
+	fppm.gravity = Vector3(0,0.55,0)
+	fppm.scale_min = 0.8; fppm.scale_max = 2.1
+	fppm.color = Color(0.92,0.93,0.96,0.42)
+	fumaca.process_material = fppm
+	var fquad := QuadMesh.new(); fquad.size = Vector2(1.15,1.15)
+	var fquad_mat := material_cor(Color(0.92,0.93,0.96),0,0.30).duplicate() as StandardMaterial3D
+	fquad_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	fquad.material = fquad_mat
+	fumaca.draw_pass_1 = fquad
+	fumaca.position = pos_chamine + Vector3(0,2.9,0)
+	casa.add_child(fumaca)
+	# cerca + caixas/barril ao lado da casa
+	for i in 5:
+		caixa(casa, Vector3(-larg*0.62+i*1.55,0.95,prof/2+3.4), Vector3(0.22,1.9,0.22), viga)
+	caixa(casa, Vector3(-larg*0.62+3.1,1.45,prof/2+3.4), Vector3(7.2,0.2,0.14), material("madeira"))
+	caixa(casa, Vector3(-larg*0.62+3.1,0.75,prof/2+3.4), Vector3(7.2,0.2,0.14), material("madeira"))
+	caixa(casa, Vector3(larg*0.58,0.85,prof/2+1.3), Vector3(1.7,1.7,1.7), material("madeira")).rotation.y = 0.4
+	cilindro(casa, Vector3(larg*0.58+1.9,0.8,prof/2+1.1), 0.62, 1.6, material("madeira"))
+	var aro := toro(casa, Vector3(larg*0.58+1.9,1.25,prof/2+1.1), 0.56, 0.68, viga)
+	aro.scale.y = 0.35
+	colisao_caixa(casa, Vector3(0,alt/2+0.8,0), Vector3(larg,alt+1.6,prof))
 
 func _criar_castelo(raiz: Node3D, pos: Vector3, cont: Dictionary) -> void:
 	var cast := Node3D.new(); cast.position = pos; raiz.add_child(cast)
-	caixa(cast, Vector3(0,17,0), Vector3(52,34,34), material(cont.parede))
+	var parede := material(cont.parede, Color(1.08,1.05,1.0))
+	var pedra := material("pedra", Color(1.1,1.08,1.02))
+	var viga := material("madeira_escura")
+	# muralha frontal com ameias e caminho de ronda
+	caixa(cast, Vector3(0,9,26), Vector3(96,18,7), parede)
+	caixa(cast, Vector3(0,18.6,26), Vector3(98,1.4,9), pedra)
+	for i in 13:
+		caixa(cast, Vector3(-45+i*7.5,20.6,29.2), Vector3(4.2,3.0,1.8), parede)
+	# portao em arco: pilares, lintel, grades e portas abertas
 	for sx in [-1,1]:
-		cilindro(cast, Vector3(sx*30,24,0), 8, 48, material(cont.parede))
-		var cone := MeshInstance3D.new(); var cm := CylinderMesh.new()
-		cm.top_radius = 0.2; cm.bottom_radius = 10; cm.height = 16; cm.radial_segments = 18
-		cone.mesh = cm; cone.material_override = material(cont.telhado); cone.position = Vector3(sx*30,56,0)
-		cast.add_child(cone)
-	caixa(cast, Vector3(0,7,17.4), Vector3(9,14,0.6), material("madeira_escura"))
+		caixa(cast, Vector3(sx*8.5,10,29.8), Vector3(5,20,3.5), pedra)
+		esfera(cast, Vector3(sx*8.5,21.2,29.8), 1.5, material_cor(Color(1,0.82,0.45),1.5))
+		var porta := caixa(cast, Vector3(sx*7.4,6.5,33.5), Vector3(6.4,13,0.7), material("madeira_escura"))
+		porta.rotation.y = sx*0.85
+	caixa(cast, Vector3(0,20.5,29.8), Vector3(22,3.4,3.8), pedra)
 	for i in 7:
-		caixa(cast, Vector3(-21+i*7,24,17.4), Vector3(2.6,4.4,0.4), material_cor(Color(1,0.82,0.45),2.0))
-	colisao_caixa(cast, Vector3(0,17,0), Vector3(54,34,36))
+		cilindro(cast, Vector3(-5.4+i*1.8,15.8,30.2), 0.16, 6.5, material_cor(Color(0.25,0.26,0.32)))
+	esfera(cast, Vector3(0,20.5,32.1), 1.7, material_cor(cont.cor,1.6), Vector3(1,1,0.35))
+	# torres dos cantos + torres da muralha
+	for sx in [-1,1]:
+		for cfg_t in [[sx*34.0,6.0,52.0,9.5],[sx*47.0,26.0,38.0,7.5]]:
+			cilindro_taper(cast, Vector3(cfg_t[0],cfg_t[2]/2,cfg_t[1]), cfg_t[3]*0.86, cfg_t[3], cfg_t[2], parede, 20)
+			var anel_t := toro(cast, Vector3(cfg_t[0],cfg_t[2]-1.2,cfg_t[1]), cfg_t[3]*0.82, cfg_t[3]*1.02, pedra)
+			anel_t.scale.y = 0.4
+			cone(cast, Vector3(cfg_t[0],cfg_t[2]+8.5,cfg_t[1]), cfg_t[3]+2.6, 17, material(cont.telhado,Color(1.08,1.05,1.0)), 20)
+			esfera(cast, Vector3(cfg_t[0],cfg_t[2]+17.4,cfg_t[1]), 0.85, material_cor(Color(1,0.85,0.45),1.8))
+			for j in 3:
+				caixa(cast, Vector3(cfg_t[0],12+j*13,cfg_t[1]+cfg_t[3]*0.92), Vector3(1.9,3.4,0.4),
+					material_cor(Color(1,0.82,0.45),2.2))
+	# torreao central imponente com pinaculo e cristal
+	caixa(cast, Vector3(0,21,-2), Vector3(56,42,36), parede)
+	caixa(cast, Vector3(0,42.7,-2), Vector3(59,1.6,39), pedra)
+	for i in 8:
+		caixa(cast, Vector3(-24.5+i*7,44.8,15.8), Vector3(4.0,3.0,1.8), parede)
+	cilindro_taper(cast, Vector3(0,56,-2), 9.5, 12.5, 27, parede, 20)
+	cone(cast, Vector3(0,79,-2), 14.5, 20, material(cont.telhado,Color(1.1,1.06,1.0)), 20)
+	esfera(cast, Vector3(0,91,-2), 1.9, material("cristal",Color(1,0.9,0.55),0.2,2.0))
+	var luz_cristal := OmniLight3D.new(); luz_cristal.light_color = cont.cor
+	luz_cristal.light_energy = 1.4; luz_cristal.omni_range = 55
+	luz_cristal.position = Vector3(0,91,-2); cast.add_child(luz_cristal)
+	# janelas em grade, bandeiroes e tochas
+	for linha in 3:
+		for i in 7:
+			caixa(cast, Vector3(-21+i*7,15+linha*11,16.35), Vector3(2.7,4.6,0.4), viga)
+			caixa(cast, Vector3(-21+i*7,15+linha*11,16.55), Vector3(2.1,4.0,0.25),
+				material_cor(Color(1,0.82,0.45),2.1))
+	for sx in [-1,1]:
+		var band := caixa(cast, Vector3(sx*15,30,17.2), Vector3(5.5,15,0.25), material_cor(cont.cor,0.45))
+		caixa(band, Vector3(0,2.5,0.18), Vector3(5.5,2.2,0.1), material_cor(Color(0.97,0.93,0.85),0.35))
+		esfera(band, Vector3(0,-1.5,0.2), 1.6, material_cor(Color(1,0.85,0.45),1.2), Vector3(1,1,0.25))
+		caixa(cast, Vector3(sx*13,10.5,31.8), Vector3(0.9,1.5,0.9), material_cor(Color(1,0.62,0.25),2.8))
+		var tocha := OmniLight3D.new(); tocha.light_color = Color(1,0.66,0.34)
+		tocha.light_energy = 1.5; tocha.omni_range = 26
+		tocha.position = Vector3(sx*13,11.5,32.5); cast.add_child(tocha)
+	colisao_caixa(cast, Vector3(0,21,2), Vector3(98,44,62))
 
 func _criar_npc(pai: Node3D, pos: Vector3, nome: String, cor: Color) -> Node3D:
-	var npc := Node3D.new(); npc.position = pos; pai.add_child(npc)
-	caixa(npc, Vector3(0,1.35,0), Vector3(0.82,1.7,0.5), material_cor(cor.darkened(0.2)))
-	esfera(npc, Vector3(0,2.55,0), 0.36, material_cor(Color(0.92,0.72,0.56)))
-	caixa(npc, Vector3(-0.62,1.35,0), Vector3(0.28,1.5,0.32), material_cor(cor.darkened(0.35)))
-	caixa(npc, Vector3(0.62,1.35,0), Vector3(0.28,1.5,0.32), material_cor(cor.darkened(0.35)))
-	var rot := Label3D.new(); rot.text = nome; rot.font_size = 40; rot.position.y = 3.5
+	var npc := Node3D.new(); npc.position = pos; npc.scale = Vector3.ONE*1.3
+	npc.rotation.y = atan2(-pos.x, -pos.z) if pos.length() > 2.0 else 0.0
+	pai.add_child(npc)
+	var arma_tipo := "Cajado" if nome.contains("Curandeiro") else ("Espada" if nome.contains("Guarda") or nome.contains("Capitão") else "Lâminas")
+	var refs := _montar_humanoide(npc, cor, cor.lightened(0.45), arma_tipo, false)
+	var rot := Label3D.new(); rot.text = nome; rot.font_size = 38; rot.position.y = 3.35
 	rot.billboard = BaseMaterial3D.BILLBOARD_ENABLED; rot.outline_size = 8
+	rot.modulate = Color(1,0.96,0.85)
 	npc.add_child(rot)
+	var marcador := Label3D.new()
+	marcador.text = "!" if nome.contains("Forja") or nome.contains("Capitão") else "◆"
+	marcador.font_size = 72; marcador.position.y = 3.95
+	marcador.billboard = BaseMaterial3D.BILLBOARD_ENABLED; marcador.outline_size = 10
+	marcador.modulate = Color(1,0.82,0.3)
+	npc.add_child(marcador)
 	npc.set_meta("nome", nome)
+	npc.set_meta("refs", refs)
+	npc.set_meta("marcador", marcador)
+	npc.set_meta("fase", randf()*TAU)
 	npcs.append(npc)
 	return npc
 
@@ -794,14 +1482,14 @@ func _criar_ui() -> void:
 	var camada := CanvasLayer.new(); camada.layer = 10; add_child(camada)
 	ui["hud_camada"] = camada
 	# status
-	var status := PanelContainer.new(); status.custom_minimum_size = Vector2(302,132); status.size = Vector2(302,132)
+	var status := PanelContainer.new(); status.custom_minimum_size = Vector2(348,136); status.size = Vector2(348,136)
 	status.add_theme_stylebox_override("panel", estilo(Color(0.04,0.1,0.18,0.82)))
 	camada.add_child(status)
 	var sv := VBoxContainer.new(); status.add_child(sv)
-	ui["status_txt"] = rotulo(sv, "Paulo • Duelista Nv 2", 19, Color(1,0.9,0.6)); ui["status_txt"].autowrap_mode = TextServer.AUTOWRAP_OFF; ui["status_txt"].clip_text = true
-	ui["hp_bar"] = ProgressBar.new(); ui["hp_bar"].custom_minimum_size = Vector2(272,20); sv.add_child(ui["hp_bar"])
-	ui["xp_bar"] = ProgressBar.new(); ui["xp_bar"].custom_minimum_size = Vector2(272,12); sv.add_child(ui["xp_bar"])
-	ui["postura_bar"] = ProgressBar.new(); ui["postura_bar"].custom_minimum_size = Vector2(272,14); sv.add_child(ui["postura_bar"])
+	ui["status_txt"] = rotulo(sv, "Paulo • Duelista Nv 2", 18, Color(1,0.9,0.6)); ui["status_txt"].autowrap_mode = TextServer.AUTOWRAP_OFF; ui["status_txt"].clip_text = true
+	ui["hp_bar"] = ProgressBar.new(); ui["hp_bar"].custom_minimum_size = Vector2(318,20); sv.add_child(ui["hp_bar"])
+	ui["xp_bar"] = ProgressBar.new(); ui["xp_bar"].custom_minimum_size = Vector2(318,12); sv.add_child(ui["xp_bar"])
+	ui["postura_bar"] = ProgressBar.new(); ui["postura_bar"].custom_minimum_size = Vector2(318,14); sv.add_child(ui["postura_bar"])
 	registrar_hud("status", status, 0.015, 0.02)
 	# minimapa
 	var mini: Control = load("res://scripts/minimapa.gd").new()
@@ -819,7 +1507,10 @@ func _criar_ui() -> void:
 	registrar_hud("ataque", ataque, 0.9, 0.68)
 	ui["botoes_skill"] = []
 	for i in 4:
-		var b := botao(camada, str(i+1), 16); b.clip_text = true; b.custom_minimum_size = Vector2(74,74); b.size = Vector2(74,74)
+		var b := botao(camada, str(i+1), 17); b.clip_text = false
+		b.custom_minimum_size = Vector2(86,86); b.size = Vector2(86,86)
+		b.add_theme_constant_override("outline_size", 6)
+		b.add_theme_color_override("font_outline_color", Color(0,0,0,0.85))
 		var idx := i
 		b.button_down.connect(func(): _iniciar_mira(idx))
 		b.button_up.connect(func(): _soltar_mira(idx))
@@ -859,6 +1550,8 @@ func _criar_ui() -> void:
 	ui["missao"] = rotulo(camada, "", 19, Color(0.9,0.95,1)); ui["missao"].size = Vector2(330,64); ui["missao"].custom_minimum_size = Vector2(330,64)
 	registrar_hud("missao", ui["missao"], 0.015, 0.215)
 	ui["banner"] = rotulo(camada, "", 38, Color(1,0.9,0.6)); ui["banner"].size = Vector2(760,60)
+	ui["banner"].add_theme_constant_override("outline_size", 10)
+	ui["banner"].add_theme_color_override("font_outline_color", Color(0.05,0.03,0.08,0.9))
 	ui["banner"].horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	registrar_hud("banner", ui["banner"], 0.2, 0.16)
 	ui["fps"] = rotulo(camada, "", 18, Color(0.7,1,0.8)); ui["fps"].size = Vector2(180,30)
@@ -997,10 +1690,18 @@ func _atualizar_hud() -> void:
 	if ui.has("execucao"):
 		ui["execucao"].text = _texto_execucao()
 	ui["missao"].text = "🎯 " + missao.texto + " (" + str(missao.feito) + "/" + str(missao.alvo) + ")"
+	var nomes_curtos := {
+		"Corte Ígneo":"Ígneo","Onda de Choque":"Onda","Investida":"Invest.","Fúria do Reino":"Fúria",
+		"Flecha do Vento":"Flecha","Chuva de Folhas":"Chuva","Tiro Perfurante":"Perfur.","Tempestade Verde":"Tempest.",
+		"Corte Fantasma":"Fantasma","Dança das Lâminas":"Dança","Estocada Celeste":"Estocada","Eclipse Violeta":"Eclipse",
+		"Talismã Flamejante":"Talismã","Círculo de Runas":"Runas","Espírito Guardião":"Espírito","Juízo Celestial":"Juízo"}
 	for i in 4:
 		var b: Button = ui["botoes_skill"][i]
 		var s: Dictionary = CLASSES[classe_atual].skills[i]
-		b.text = s.n.split(" ")[0] + ("\n" + str(ceil(cooldowns[i])) if cooldowns[i] > 0 else "")
+		var curto: String = nomes_curtos.get(s.n, s.n.split(" ")[0])
+		b.tooltip_text = s.n + "  [" + str(i+1) + "]"
+		b.text = curto + "\n" + (str(ceil(cooldowns[i])) + "s" if cooldowns[i] > 0 else "[" + str(i+1) + "]")
+		b.add_theme_font_size_override("font_size", 16 if curto.length() > 7 else 18)
 		b.modulate = Color(0.55,0.55,0.6) if cooldowns[i] > 0 else Color.WHITE
 
 # ---------- gameplay ----------
@@ -1039,16 +1740,32 @@ func _process(delta: float) -> void:
 	_atualizar_inimigos(delta)
 	_atualizar_projeteis(delta)
 	_atualizar_drops(delta)
-	# nuvens e barcos/bandeiras
+	# nuvens derivam e sempre envolvem o jogador (wrap nos dois sentidos)
 	if nuvens:
 		for n in nuvens.get_children():
-			n.position.x += n.get_meta("vel")*delta
-			if n.position.x > player.global_position.x + 2800: n.position.x -= 5600
-			if n.position.z > player.global_position.z + 2800: n.position.z -= 5600
-			if n.position.z < player.global_position.z - 2800: n.position.z += 5600
-	if oceano and tex.has("agua"):
-		oceano.material_override.uv1_offset.x += delta*0.004*agua_vel
-		oceano.material_override.uv1_offset.y += delta*0.0025*agua_vel
+			n.position.x += float(n.get_meta("vel",2.0))*delta
+			if n.position.x > player.global_position.x + 2700: n.position.x -= 5400
+			if n.position.x < player.global_position.x - 2700: n.position.x += 5400
+			if n.position.z > player.global_position.z + 2700: n.position.z -= 5400
+			if n.position.z < player.global_position.z - 2700: n.position.z += 5400
+	if oceano:
+		oceano.global_position.x = snappedf(player.global_position.x, 400.0)
+		oceano.global_position.z = snappedf(player.global_position.z, 400.0)
+	# NPCs: respiracao, balanco de bracos e marcador pulsante
+	for npc in npcs.duplicate():
+		if not is_instance_valid(npc):
+			npcs.erase(npc); continue
+		if npc.global_position.distance_to(player.global_position) > 260.0: continue
+		var fase_n: float = float(npc.get_meta("fase",0.0))
+		var refs_n: Dictionary = npc.get_meta("refs", {})
+		if refs_n.has("braco_dir"):
+			refs_n["braco_dir"].rotation.x = sin(tempo*1.6+fase_n)*0.13 - 0.10
+			refs_n["braco_esq"].rotation.x = sin(tempo*1.6+fase_n+PI)*0.13 - 0.10
+			refs_n["cabeca"].rotation.y = sin(tempo*0.55+fase_n)*0.28
+			refs_n["capa"].rotation.x = 0.12 + sin(tempo*2.2+fase_n)*0.05
+		var marcador: Label3D = npc.get_meta("marcador", null)
+		if marcador:
+			marcador.position.y = 3.95 + sin(tempo*2.6+fase_n)*0.14
 	if chuva:
 		chuva.global_position = player.global_position + Vector3(0,42,0)
 	# física visual: barcos balançam, bandeiras ondulam, dirigível flutua
@@ -1103,32 +1820,70 @@ func _physics_process(delta: float) -> void:
 		var col := player.get_slide_collision(i)
 		if col.get_collider() is RigidBody3D:
 			(col.get_collider() as RigidBody3D).apply_central_impulse(-col.get_normal()*160.0*delta*60.0)
-	if dir.length() > 0.1:
-		var alvo_yaw := atan2(dir.x, dir.z)
-		corpo.rotation.y = lerp_angle(corpo.rotation.y, alvo_yaw, delta*12)
-		corpo.position.y = absf(sin(tempo*11))*0.14
-		braco_dir.rotation.x = sin(tempo*11)*0.45
-	else:
-		corpo.position.y = sin(tempo*2.2)*0.04
+	_animar_personagem(delta, dir)
 	# segurança: nunca cai do mundo
 	if player.global_position.y < -30:
 		_teleportar(Vector3(-4200,0,940))
 
+func _animar_personagem(delta: float, dir: Vector3) -> void:
+	var velocidade := Vector2(player.velocity.x, player.velocity.z).length()
+	var correndo := velocidade > 12.5
+	if dir.length() > 0.1:
+		var alvo_yaw := atan2(dir.x, dir.z)
+		corpo.rotation.y = lerp_angle(corpo.rotation.y, alvo_yaw, clampf(delta*13,0,1))
+	anim_fase += delta * (2.2 + velocidade*0.92)
+	var bal := sin(anim_fase)
+	var amp := clampf(velocidade/11.0, 0.0, 1.35)
+	if perna_dir:
+		perna_dir.rotation.x = bal*0.78*amp
+		perna_esq.rotation.x = -bal*0.78*amp
+		canela_dir.rotation.x = maxf(0.0, -cos(anim_fase))*1.05*amp + 0.06
+		canela_esq.rotation.x = maxf(0.0, cos(anim_fase))*1.05*amp + 0.06
+	if braco_dir and not defendendo:
+		braco_dir.rotation.x = lerpf(braco_dir.rotation.x, -bal*0.62*amp - 0.12, clampf(delta*14,0,1))
+		braco_esq.rotation.x = bal*0.62*amp - 0.12
+		antebraco_dir.rotation.x = -0.55 - maxf(0.0,bal)*0.4*amp
+		antebraco_esq.rotation.x = -0.55 - maxf(0.0,-bal)*0.4*amp
+	if defendendo and braco_dir:
+		braco_dir.rotation.x = lerpf(braco_dir.rotation.x, -1.85, clampf(delta*18,0,1))
+		antebraco_dir.rotation.x = -0.35
+		braco_esq.rotation.x = -0.9
+	var agachado := 0.30 if furtivo else 0.0
+	corpo.position.y = absf(cos(anim_fase))*0.13*amp + sin(tempo*2.1)*0.025 - agachado
+	corpo.rotation.x = lerpf(corpo.rotation.x, (0.16 if correndo else 0.05)*amp + (0.34 if furtivo else 0.0), clampf(delta*8,0,1))
+	if cabeca_node:
+		cabeca_node.rotation.y = sin(tempo*0.7)*0.10*(1.0-amp)
+		cabeca_node.rotation.x = -corpo.rotation.x*0.55
+	if capa_node:
+		capa_node.rotation.x = 0.14 + amp*0.42 + sin(tempo*3.1)*0.05
+		var baixo: Node3D = capa_node.get_child(1) if capa_node.get_child_count() > 1 else null
+		if baixo: baixo.rotation.x = sin(anim_fase*0.9)*0.16*amp + 0.10
+
 func _atualizar_camera(delta: float) -> void:
 	if player == null: return
-	var alvo := player.global_position + Vector3(0,3.2,0)
-	camera_rig.global_position = camera_rig.global_position.lerp(alvo, clampf(delta*9,0,1)) if camera_rig.global_position.length() > 0.1 else alvo
+	var alvo := player.global_position + Vector3(0,2.9,0)
 	var desloc := Vector3(sin(cam_yaw)*cos(cam_pitch), -sin(cam_pitch), cos(cam_yaw)*cos(cam_pitch)) * cam_dist
-	camera.global_position = alvo + desloc
-	camera.look_at(alvo, Vector3.UP)
+	# leve deslocamento de ombro p/ personagem nao tampar o centro da tela
+	var direita := Vector3(cos(cam_yaw),0,-sin(cam_yaw))
+	var destino := alvo + desloc + direita*0.85
+	if cam_pos_suave == Vector3.ZERO or cam_pos_suave.distance_to(destino) > 90.0:
+		cam_pos_suave = destino
+	else:
+		cam_pos_suave = cam_pos_suave.lerp(destino, clampf(delta*10.5,0,1))
+	camera_rig.global_position = alvo
+	camera.global_position = cam_pos_suave
+	if cam_shake > 0.003:
+		camera.global_position += Vector3(randf_range(-1,1), randf_range(-1,1), randf_range(-1,1)) * cam_shake
+		cam_shake = lerpf(cam_shake, 0.0, clampf(delta*7.5,0,1))
+	camera.look_at(alvo + direita*0.35, Vector3.UP)
 
 func _input(event: InputEvent) -> void:
 	if editando_hud:
 		_input_editor_hud(event)
 		return
 	if event is InputEventMouseButton:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed: cam_dist = clampf(cam_dist-2.5, 10, 60)
-		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed: cam_dist = clampf(cam_dist+2.5, 10, 60)
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed: cam_dist = clampf(cam_dist-2.0, 6.5, 42)
+		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed: cam_dist = clampf(cam_dist+2.0, 6.5, 42)
 		if event.button_index == MOUSE_BUTTON_RIGHT:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if event.pressed else Input.MOUSE_MODE_VISIBLE
 	if event is InputEventMouseMotion:
@@ -1267,32 +2022,54 @@ func _usar_skill(idx: int, dir: Vector3, pos_alvo: Vector3) -> void:
 	corpo.rotation.y = atan2(dir.x, dir.z)
 	_animar_ataque()
 	var cor: Color = CLASSES[classe_atual].cor
+	var cor2: Color = CLASSES[classe_atual].cor2
 	var dano: float = s.dano * _mult_arma() * (1.0 + minf(combo,60)*0.006)
+	_banner("✦ " + s.n)
 	if s.tipo == "linha":
 		_lancar_projetil(dir, dano, cor, s.alc)
+		_flash(player.global_position+dir*2.2+Vector3(0,2.2,0), cor2, 1.15, 0.25)
 	elif s.tipo == "cone":
-		_efeito(player.global_position+dir*5+Vector3(0,1.6,0), cor, 70, 13)
+		var centro := player.global_position+dir*5.5+Vector3(0,1.8,0)
+		_efeito(centro, cor, 120, 16, 0.95)
+		_efeito(centro+dir*3.0, cor2, 70, 12, 0.8)
+		_flash(centro, cor, 2.6, 0.4)
+		_anel(player.global_position+dir*3.0, cor, 5.5)
+		_luz_temp(centro, cor, 2.6, 20, 0.55)
+		cam_shake = maxf(cam_shake, 0.10)
 		for e in inimigos.duplicate():
 			if is_instance_valid(e):
 				var delta: Vector3 = e.global_position-player.global_position
 				if delta.length() < s.alc and dir.dot(delta.normalized()) > 0.45:
 					_danificar(e, dano, dir*14); _registrar_hit("skill"+str(idx))
 	else:
-		_efeito(pos_alvo+Vector3(0,1.2,0), cor, 90, 15)
-		_anel(pos_alvo, cor, 7.5)
+		_efeito(pos_alvo+Vector3(0,1.4,0), cor, 150, 18, 1.05)
+		_efeito(pos_alvo+Vector3(0,3.2,0), cor2, 80, 11, 0.9)
+		_pilar(pos_alvo, cor, 4.6, 13.0)
+		_flash(pos_alvo+Vector3(0,2.2,0), cor2, 3.2, 0.45)
+		_anel(pos_alvo, cor, 8.5)
+		_luz_temp(pos_alvo+Vector3(0,3,0), cor, 3.2, 26, 0.7)
+		cam_shake = maxf(cam_shake, 0.14)
 		for e in inimigos.duplicate():
 			if is_instance_valid(e) and e.global_position.distance_to(pos_alvo) < 8.5:
 				_danificar(e, dano, (e.global_position-pos_alvo).normalized()*12); _registrar_hit("skill"+str(idx))
 	_atualizar_hud()
 
 func _usar_ex() -> void:
-	if ex_carga < 100: 
+	if ex_carga < 100:
 		_banner("EX em " + str(int(ex_carga)) + "% — faça combos para carregar!")
 		return
 	ex_carga = 0
-	var cor: Color = CLASSES[classe_atual].cor2
-	_efeito(player.global_position+Vector3(0,2,0), cor, 160, 22)
-	_anel(player.global_position, cor, 15)
+	var cor: Color = CLASSES[classe_atual].cor
+	var cor2: Color = CLASSES[classe_atual].cor2
+	_slowmo(0.32, 0.5)
+	_efeito(player.global_position+Vector3(0,2.4,0), cor2, 260, 26, 1.25)
+	_efeito(player.global_position+Vector3(0,4.5,0), cor, 160, 17, 1.1)
+	_pilar(player.global_position, cor2, 6.5, 24.0)
+	_flash(player.global_position+Vector3(0,2.6,0), cor2, 4.6, 0.6)
+	_anel(player.global_position, cor2, 16)
+	_anel(player.global_position, cor, 11)
+	_luz_temp(player.global_position+Vector3(0,4,0), cor2, 4.5, 38, 0.95)
+	cam_shake = maxf(cam_shake, 0.30)
 	for e in inimigos.duplicate():
 		if is_instance_valid(e) and player.global_position.distance_to(e.global_position) < 17:
 			_danificar(e, 95.0*_mult_arma(), (e.global_position-player.global_position).normalized()*20)
@@ -1300,10 +2077,16 @@ func _usar_ex() -> void:
 	_banner("✦ EX — " + classe_atual + " ✦")
 
 func _animar_ataque() -> void:
+	if braco_dir == null: return
 	var tw := create_tween()
-	braco_dir.rotation.x = -2.4
-	tw.tween_property(braco_dir, "rotation:x", 0.7, 0.16)
-	tw.tween_property(braco_dir, "rotation:x", 0.0, 0.22)
+	braco_dir.rotation.x = -2.55
+	braco_dir.rotation.z = -0.5
+	if antebraco_dir: antebraco_dir.rotation.x = -0.25
+	tw.set_parallel(true)
+	tw.tween_property(braco_dir, "rotation:x", 0.55, 0.15).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(braco_dir, "rotation:z", 0.10, 0.20)
+	tw.chain().tween_property(braco_dir, "rotation:x", -0.12, 0.26)
+	_trilha_arma()
 
 func _mult_arma() -> float:
 	if arma_equipada.is_empty(): return 1.0
@@ -1311,11 +2094,15 @@ func _mult_arma() -> float:
 
 func _lancar_projetil(dir: Vector3, dano: float, cor: Color, alc: float) -> void:
 	var p := MeshInstance3D.new()
-	var s := SphereMesh.new(); s.radius = 0.42; s.height = 0.84; p.mesh = s
-	p.material_override = material_cor(cor, 2.6)
+	var s := SphereMesh.new(); s.radius = 0.46; s.height = 0.92; s.radial_segments = 16; s.rings = 10
+	p.mesh = s
+	p.material_override = material_cor(cor.lightened(0.35), 3.2)
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(p)
-	p.global_position = player.global_position + Vector3(0,2.1,0) + dir*1.4
-	var luz := OmniLight3D.new(); luz.light_color = cor; luz.light_energy = 1.6; luz.omni_range = 11
+	p.global_position = player.global_position + Vector3(0,2.3,0) + dir*1.6
+	var halo := esfera(p, Vector3.ZERO, 0.95, material_cor(cor, 1.8, 0.32))
+	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var luz := OmniLight3D.new(); luz.light_color = cor; luz.light_energy = 2.2; luz.omni_range = 14
 	p.add_child(luz)
 	projeteis.append({"node":p,"vel":dir*46+Vector3(0,4.5,0),"dano":dano,"vida":alc/42.0,"cor":cor})
 
@@ -1325,7 +2112,7 @@ func _atualizar_projeteis(delta: float) -> void:
 		pr.vel.y -= 13.0*delta # gravidade do projétil
 		n.global_position += pr.vel*delta
 		pr.vida -= delta
-		if int(tempo*30) % 2 == 0: _efeito(n.global_position, pr.cor, 2, 2.2, 0.35)
+		_efeito(n.global_position, pr.cor, 3, 2.6, 0.42)
 		var bateu := false
 		for e in inimigos.duplicate():
 			if is_instance_valid(e) and n.global_position.distance_to(e.global_position+Vector3(0,1.4,0)) < 2.1:
@@ -1336,28 +2123,96 @@ func _atualizar_projeteis(delta: float) -> void:
 
 func _efeito(pos: Vector3, cor: Color, qtd: int, vel: float, vida := 0.75) -> void:
 	var p := GPUParticles3D.new()
-	p.amount = maxi(1,int(qtd * [0.25,0.6,1.0,1.45][int(gfx.particulas)])); p.lifetime = vida; p.one_shot = true; p.explosiveness = 0.92
+	p.amount = maxi(2,int(qtd * [0.3,0.65,1.1,1.6][int(gfx.particulas)]))
+	p.lifetime = vida; p.one_shot = true; p.explosiveness = 0.94
+	p.visibility_aabb = AABB(Vector3(-16,-16,-16), Vector3(32,32,32))
 	var ppm := ParticleProcessMaterial.new()
 	ppm.direction = Vector3(0,1,0); ppm.spread = 180
-	ppm.initial_velocity_min = vel*0.45; ppm.initial_velocity_max = vel
-	ppm.gravity = Vector3(0,-9,0); ppm.scale_min = 0.06; ppm.scale_max = 0.2
+	ppm.initial_velocity_min = vel*0.45; ppm.initial_velocity_max = vel*1.15
+	ppm.gravity = Vector3(0,-8.5,0)
+	ppm.damping_min = 1.2; ppm.damping_max = 2.6
+	ppm.scale_min = 0.10; ppm.scale_max = 0.34
+	ppm.angular_velocity_min = -320; ppm.angular_velocity_max = 320
 	ppm.color = cor
+	var grad := Gradient.new()
+	grad.set_color(0, Color(cor.r,cor.g,cor.b,1))
+	grad.set_color(1, Color(cor.r,cor.g,cor.b,0))
+	var gt := GradientTexture1D.new(); gt.gradient = grad
+	ppm.color_ramp = gt
 	p.process_material = ppm
-	var quad := QuadMesh.new(); quad.size = Vector2(0.32,0.32)
-	quad.material = material_cor(cor, 1.8, 0.9)
+	var quad := QuadMesh.new(); quad.size = Vector2(0.42,0.42)
+	var quad_mat_efeito := material_cor(cor, 2.3, 0.95).duplicate() as StandardMaterial3D
+	quad_mat_efeito.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	quad.material = quad_mat_efeito
 	p.draw_pass_1 = quad
 	add_child(p); p.global_position = pos; p.emitting = true
-	efeitos.append({"node":p,"vida":vida+0.25})
+	efeitos.append({"node":p,"vida":vida+0.3})
+
+func _flash(pos: Vector3, cor: Color, raio: float, vida := 0.32) -> void:
+	var mi := esfera(self, pos, raio, material_cor(cor, 3.2, 0.55))
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var tw := create_tween(); tw.set_parallel(true)
+	tw.tween_property(mi, "scale", Vector3.ONE*2.1, vida).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(mi, "transparency", 1.0, vida)
+	tw.chain().tween_callback(mi.queue_free)
+
+func _luz_temp(pos: Vector3, cor: Color, energia: float, alcance: float, vida := 0.5) -> void:
+	if int(gfx.particulas) == 0: energia *= 0.5
+	var luz := OmniLight3D.new()
+	luz.light_color = cor; luz.light_energy = energia; luz.omni_range = alcance
+	add_child(luz); luz.global_position = pos
+	var tw := create_tween()
+	tw.tween_property(luz, "light_energy", 0.0, vida)
+	tw.tween_callback(luz.queue_free)
+
+func _pilar(pos: Vector3, cor: Color, raio: float, altura: float) -> void:
+	var mi := cilindro_taper(self, pos+Vector3(0,altura/2,0), raio*0.55, raio, altura,
+		material_cor(cor, 2.0, 0.34), 24)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var tw := create_tween(); tw.set_parallel(true)
+	tw.tween_property(mi, "scale", Vector3(1.55,1.12,1.55), 0.55)
+	tw.tween_property(mi, "transparency", 1.0, 0.55)
+	tw.chain().tween_callback(mi.queue_free)
+
+func _trilha_arma() -> void:
+	# arco translucido da lamina na frente do personagem
+	var cor: Color = CLASSES[classe_atual].cor
+	var dir := -corpo.global_transform.basis.z; dir.y = 0; dir = dir.normalized()
+	var mi := MeshInstance3D.new()
+	var tm := TorusMesh.new(); tm.inner_radius = 2.15; tm.outer_radius = 3.05
+	tm.rings = 24; tm.ring_segments = 6
+	mi.mesh = tm
+	mi.material_override = material_cor(cor.lightened(0.35), 2.2, 0.42)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	mi.global_position = player.global_position + dir*1.7 + Vector3(0,2.0,0)
+	mi.rotation.y = atan2(dir.x, dir.z)
+	mi.rotation.z = randf_range(-0.7,0.7)
+	var tw := create_tween(); tw.set_parallel(true)
+	tw.tween_property(mi, "scale", Vector3.ONE*1.45, 0.30)
+	tw.tween_property(mi, "transparency", 1.0, 0.30)
+	tw.tween_property(mi, "rotation:z", mi.rotation.z + 1.9, 0.30)
+	tw.chain().tween_callback(mi.queue_free)
+
+func _slowmo(escala: float, duracao_real: float) -> void:
+	Engine.time_scale = escala
+	var tw := create_tween(); tw.set_ignore_time_scale(true)
+	tw.tween_interval(duracao_real)
+	tw.tween_callback(func(): Engine.time_scale = 1.0)
 
 func _anel(pos: Vector3, cor: Color, raio: float) -> void:
-	var mi := MeshInstance3D.new()
-	var tm := TorusMesh.new(); tm.inner_radius = raio*0.86; tm.outer_radius = raio
-	mi.mesh = tm; mi.material_override = material_cor(cor,1.6,0.75)
-	add_child(mi); mi.global_position = pos+Vector3(0,0.35,0); mi.rotation.x = PI/2
-	var tw := create_tween(); tw.set_parallel(true)
-	tw.tween_property(mi,"scale",Vector3(1.7,1.7,1.7),0.55)
-	tw.tween_property(mi,"transparency",1.0,0.55)
-	tw.chain().tween_callback(mi.queue_free)
+	for cfg_anel in [[1.0,0.0],[0.68,0.10]]:
+		var mi := MeshInstance3D.new()
+		var tm := TorusMesh.new(); tm.inner_radius = raio*cfg_anel[0]*0.92; tm.outer_radius = raio*cfg_anel[0]
+		tm.rings = 40; tm.ring_segments = 8
+		mi.mesh = tm; mi.material_override = material_cor(cor,2.1,0.62)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi); mi.global_position = pos+Vector3(0,0.4+cfg_anel[1],0)
+		mi.scale = Vector3(1,0.42,1)
+		var tw := create_tween(); tw.set_parallel(true)
+		tw.tween_property(mi,"scale",Vector3(1.85,0.42,1.85),0.6).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(mi,"transparency",1.0,0.6)
+		tw.chain().tween_callback(mi.queue_free)
 
 func _registrar_hit(tipo: String) -> void:
 	combo += 1; combo_tempo = 3.2
@@ -1437,7 +2292,7 @@ func _atualizar_inimigos(delta: float) -> void:
 		if e.global_position.y < chao:
 			e.global_position.y = chao; vel.y = 0
 		e.set_meta("vel", vel)
-		e.position.y += absf(sin(tempo*7+float(e.get_meta("semente"))))*0.008
+		_animar_monstro(e, delta)
 		var cd: float = e.get_meta("ataque_cd") - delta
 		e.set_meta("ataque_cd", cd)
 		# ataque com preparação (telegraph) e perigo sinalizado
@@ -1455,6 +2310,44 @@ func _atualizar_inimigos(delta: float) -> void:
 			simbolo.text = "⚠ " + {"estocada":"ESTOCADA — esquive p/ frente","varredura":"VARREDURA — pule","agarrao":"AGARRÃO — esquive"}.get(tipo,"")
 			_efeito(e.global_position+Vector3(0,2.6,0), Color(1,0.3,0.25) if tipo != "normal" else Color(1,0.8,0.4), 14, 5)
 
+func _animar_monstro(e: Node3D, delta: float) -> void:
+	var vel: Vector3 = e.get_meta("vel", Vector3.ZERO)
+	var velocidade := Vector2(vel.x, vel.z).length()
+	var fase: float = tempo*8.5 + float(e.get_meta("semente",0.0))*6.0
+	var amp := clampf(velocidade/5.5, 0.0, 1.25)
+	var pernas: Array = e.get_meta("pernas", [])
+	for i in pernas.size():
+		var perna: Node3D = pernas[i]
+		if is_instance_valid(perna):
+			perna.rotation.x = sin(fase + (PI if i % 2 == 0 else 0.0) + (0.7 if i >= 2 else 0.0)) * 0.72 * amp
+	var corpo_m: Node3D = e.get_meta("corpo_monstro", null)
+	if corpo_m and is_instance_valid(corpo_m):
+		var quebrado: bool = bool(e.get_meta("quebrado",false))
+		corpo_m.position.y = absf(sin(fase))*0.16*amp + sin(tempo*2.4+float(e.get_meta("semente",0.0)))*0.05
+		corpo_m.rotation.z = lerpf(corpo_m.rotation.z, 0.34 if quebrado else sin(fase)*0.045*amp, clampf(delta*7,0,1))
+		corpo_m.rotation.x = lerpf(corpo_m.rotation.x, 0.30 if quebrado else (0.10 if float(e.get_meta("preparando",0.0)) > 0 else 0.0), clampf(delta*9,0,1))
+		for filho in corpo_m.get_children():
+			if filho.has_meta("asa"):
+				filho.rotation.z = float(filho.get_meta("asa")) * (0.48 + sin(tempo*6.2)*0.30)
+	# barras sempre de frente p/ camera, largura = fracao
+	var larg: float = float(e.get_meta("barra_larg", 2.2))
+	var frac_hp := clampf(float(e.get_meta("hp",1.0))/maxf(1.0,float(e.get_meta("hp_max",1.0))), 0.0, 1.0)
+	var frac_pos := clampf(float(e.get_meta("postura",0.0))/maxf(1.0,float(e.get_meta("postura_max",100.0))), 0.0, 1.0)
+	for cfg_barra in [["barra_hp",frac_hp],["barra_postura",frac_pos]]:
+		var barra: MeshInstance3D = e.get_meta(cfg_barra[0], null)
+		if barra and is_instance_valid(barra):
+			var frac: float = cfg_barra[1]
+			barra.scale.x = maxf(0.001, frac)
+			barra.position.x = -larg*(1.0-frac)/2.0
+	var barras_node: Node3D = e.get_meta("barras_node", null)
+	if barras_node and is_instance_valid(barras_node) and camera:
+		barras_node.rotation.y = atan2(camera.global_position.x-e.global_position.x,
+			camera.global_position.z-e.global_position.z) - e.rotation.y
+	var fg_pos: MeshInstance3D = e.get_meta("barra_postura", null)
+	if fg_pos and is_instance_valid(fg_pos):
+		fg_pos.material_override = material_cor(Color(1,0.78,0.25).lerp(Color(1,0.22,0.16), frac_pos), 1.5)
+		fg_pos.visible = frac_pos > 0.01 or bool(e.get_meta("quebrado",false))
+
 func _spawn_inimigo() -> void:
 	var t := territorio_em(Vector2(player.global_position.x,player.global_position.z))
 	var ang := rng.randf()*TAU; var dist := rng.randf_range(38,68)
@@ -1469,21 +2362,97 @@ func _spawn_inimigo() -> void:
 	var nivel_min := int(t.nivel.split("-")[0])
 	var hp_e := (55.0 + nivel_min*7.0) * (3.2 if elite else 1.0)
 	var e := Node3D.new(); add_child(e); e.global_position = pos
-	var cor: Color = t.cor.darkened(0.18)
-	var esc := 2.25 if chefe else (1.65 if elite else 1.0)
-	esfera(e, Vector3(0,1.25*esc,0), 0.95*esc, material_cor(cor), Vector3(1.15,0.9,1.35))
-	esfera(e, Vector3(0,1.95*esc,0.85*esc), 0.55*esc, material_cor(cor.lightened(0.12)))
-	esfera(e, Vector3(-0.22*esc,2.05*esc,1.32*esc), 0.11, material_cor(Color(1,0.25,0.2),2.2))
-	esfera(e, Vector3(0.22*esc,2.05*esc,1.32*esc), 0.11, material_cor(Color(1,0.25,0.2),2.2))
+	var cor: Color = t.cor.darkened(0.34)
+	var cor_clara: Color = cor.lightened(0.22)
+	var esc := 2.3 if chefe else (1.68 if elite else 1.08)
+	var corpo_m := Node3D.new(); e.add_child(corpo_m)
+	# corpo com barriga, dorso e cabeca com focinho/maxilar/dentes
+	esfera(corpo_m, Vector3(0,1.30*esc,0), 0.98*esc, material_cor(cor), Vector3(1.12,0.92,1.38))
+	esfera(corpo_m, Vector3(0,1.02*esc,0.28*esc), 0.80*esc, material_cor(cor_clara), Vector3(0.92,0.72,1.12))
+	esfera(corpo_m, Vector3(0,1.78*esc,-0.25*esc), 0.82*esc, material_cor(cor.darkened(0.18)), Vector3(1.05,0.72,1.15))
+	esfera(corpo_m, Vector3(0,1.98*esc,0.88*esc), 0.56*esc, material_cor(cor_clara))
+	caixa(corpo_m, Vector3(0,1.82*esc,1.38*esc), Vector3(0.62,0.42,0.62)*esc, material_cor(cor))
+	caixa(corpo_m, Vector3(0,1.60*esc,1.42*esc), Vector3(0.56,0.20,0.58)*esc, material_cor(cor.darkened(0.28)))
 	for sx in [-1,1]:
-		caixa(e, Vector3(sx*0.55*esc,0.45*esc,0.55*esc), Vector3(0.34,0.9,0.34)*esc, material_cor(cor.darkened(0.3)))
-		caixa(e, Vector3(sx*0.55*esc,0.45*esc,-0.6*esc), Vector3(0.34,0.9,0.34)*esc, material_cor(cor.darkened(0.3)))
-		var chifre := cilindro(e, Vector3(sx*0.42*esc,2.55*esc,0.7*esc), 0.1, 0.85*esc, material_cor(Color(0.92,0.88,0.78)))
-		chifre.rotation.z = sx*0.55
+		for dente in 2:
+			var dt := cone(corpo_m, Vector3(sx*(0.16+dente*0.17)*esc,1.66*esc,1.62*esc), 0.07*esc, 0.30*esc,
+				material_cor(Color(0.96,0.93,0.85)), 6)
+			dt.rotation.x = PI
+		# olhos brilhantes + sobrancelha ameacadora
+		esfera(corpo_m, Vector3(sx*0.24*esc,2.10*esc,1.34*esc), 0.115*esc, material_cor(Color(1,0.28,0.18),3.0))
+		var sobr := caixa(corpo_m, Vector3(sx*0.26*esc,2.28*esc,1.30*esc), Vector3(0.34,0.09,0.12)*esc, material_cor(cor.darkened(0.4)))
+		sobr.rotation.z = -sx*0.5
+		# chifres curvos
+		var chifre := cone(corpo_m, Vector3(sx*0.46*esc,2.62*esc,0.72*esc), 0.15*esc, 1.0*esc,
+			material_cor(Color(0.93,0.88,0.76)), 10)
+		chifre.rotation.z = sx*0.62; chifre.rotation.x = -0.35
+	# espinhos/cristais no dorso por territorio
+	for i in 5:
+		var z_esp := (0.75-i*0.42)*esc
+		var mat_esp := material_cor(cor.darkened(0.35))
+		if t.nome in ["Vale dos Cristais","Tundra de Gelo Azul"]:
+			mat_esp = material("cristal", Color(0.8,0.9,1), 0.2, 1.1)
+		elif t.nome == "Terras de Obsidiana":
+			mat_esp = material_cor(Color(1,0.5,0.22), 1.8)
+		elif t.nome == "Floresta Âmbar":
+			mat_esp = material_cor(Color(1,0.68,0.25), 0.9)
+		var esp := cone(corpo_m, Vector3(0,(2.28-absf(i-2)*0.14)*esc,z_esp), 0.17*esc, (0.85-absf(i-2)*0.13)*esc, mat_esp, 7)
+		esp.rotation.x = -0.32
+	# pernas articuladas (pivo no quadril)
+	var pernas := []
+	for sx in [-1,1]:
+		for sz in [0.62,-0.68]:
+			var perna := Node3D.new(); perna.position = Vector3(sx*0.58*esc,1.05*esc,sz*esc)
+			corpo_m.add_child(perna)
+			caixa(perna, Vector3(0,-0.42*esc,0), Vector3(0.36,0.88,0.40)*esc, material_cor(cor.darkened(0.30)))
+			caixa(perna, Vector3(0,-0.92*esc,0.14*esc), Vector3(0.42,0.22,0.62)*esc, material_cor(cor.darkened(0.45)))
+			for garra in [-1,0,1]:
+				var gr := cone(perna, Vector3(garra*0.14*esc,-0.98*esc,0.52*esc), 0.06*esc, 0.30*esc,
+					material_cor(Color(0.92,0.89,0.80)), 6)
+				gr.rotation.x = PI/2
+			pernas.append(perna)
+	# cauda / asas / ferrão conforme o territorio
+	if t.nome == "Deserto de Vidro":
+		var p_cauda := Vector3(0,1.7*esc,-1.25*esc)
+		for i in 5:
+			p_cauda += Vector3(0,0.42*esc,-0.30*esc) if i < 3 else Vector3(0,0.30*esc,0.34*esc)
+			esfera(corpo_m, p_cauda, (0.34-i*0.035)*esc, material_cor(cor.darkened(0.1+i*0.05)))
+		cone(corpo_m, p_cauda+Vector3(0,0.42*esc,0.30*esc), 0.14*esc, 0.7*esc,
+			material_cor(Color(0.75,0.95,0.55),1.6), 8).rotation.x = 0.7
+		for sx in [-1,1]:
+			esfera(corpo_m, Vector3(sx*1.05*esc,1.15*esc,1.05*esc), 0.42*esc, material_cor(cor.darkened(0.22)), Vector3(1,0.8,1.25))
+			cone(corpo_m, Vector3(sx*1.25*esc,1.30*esc,1.62*esc), 0.20*esc, 0.75*esc, material_cor(cor.darkened(0.35)), 8).rotation.x = PI/2
+	elif t.nome in ["Terras de Obsidiana","Arquipélago Flutuante de Zephyrn"]:
+		for sx in [-1,1]:
+			var asa := caixa(corpo_m, Vector3(sx*1.55*esc,2.15*esc,-0.45*esc), Vector3(2.3,0.10,1.25)*esc,
+				material_cor(cor.darkened(0.42), 0.35, 0.92))
+			asa.rotation.z = sx*0.48; asa.rotation.y = -sx*0.35
+			asa.set_meta("asa", sx)
+	else:
+		var cauda := cilindro_taper(corpo_m, Vector3(0,1.55*esc,-1.55*esc), 0.07*esc, 0.20*esc, 1.5*esc,
+			material_cor(cor.darkened(0.3)), 8)
+		cauda.rotation.x = 1.05
+		esfera(corpo_m, Vector3(0,1.95*esc,-2.15*esc), 0.30*esc, material_cor(cor_clara))
+	if elite:
+		var coroa := toro(corpo_m, Vector3(0,2.62*esc,0.85*esc), 0.34*esc, 0.46*esc, material_cor(Color(1,0.82,0.35),1.6))
+		coroa.rotation.x = -0.25
+		var luz_e := OmniLight3D.new(); luz_e.light_color = cor.lightened(0.4)
+		luz_e.light_energy = 1.1; luz_e.omni_range = 10*esc
+		luz_e.position = Vector3(0,2.2*esc,0); corpo_m.add_child(luz_e)
 	var rot := Label3D.new()
 	rot.text = ("👑 CHEFE " if chefe else ("★ " if elite else "")) + nomes.get(t.nome,"Monstro") + "  Nv " + str(nivel_min+rng.randi_range(0,8))
-	rot.font_size = 38; rot.position.y = 3.5*esc; rot.billboard = BaseMaterial3D.BILLBOARD_ENABLED; rot.outline_size = 8
+	rot.font_size = 40; rot.position.y = 3.85*esc; rot.billboard = BaseMaterial3D.BILLBOARD_ENABLED; rot.outline_size = 9
 	e.add_child(rot)
+	# barras de vida (verde) e postura (amarela->vermelha) sobre a cabeca
+	var barras := Node3D.new(); barras.position.y = 3.42*esc; e.add_child(barras)
+	var fundo_hp := caixa(barras, Vector3.ZERO, Vector3(1.95*esc,0.20,0.06), material_cor(Color(0.08,0.08,0.12),0,0.82))
+	fundo_hp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var fg_hp := caixa(barras, Vector3(0,0,0.05), Vector3(1.86*esc,0.14,0.06), material_cor(Color(0.35,0.95,0.42),1.1))
+	fg_hp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var fundo_pos := caixa(barras, Vector3(0,-0.34*esc,0), Vector3(1.95*esc,0.24,0.06), material_cor(Color(0.10,0.06,0.06),0,0.85))
+	fundo_pos.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var fg_pos := caixa(barras, Vector3(0,-0.34*esc,0.05), Vector3(1.86*esc,0.17,0.06), material_cor(Color(1,0.78,0.25),1.5))
+	fg_pos.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	e.set_meta("nome", rot.text); e.set_meta("hp", hp_e); e.set_meta("hp_max", hp_e)
 	e.set_meta("dano", 6.0+nivel_min*0.55); e.set_meta("velocidade", rng.randf_range(4.2,6.4))
 	e.set_meta("vel", Vector3.ZERO); e.set_meta("ataque_cd", 0.0); e.set_meta("elite", elite)
@@ -1492,9 +2461,13 @@ func _spawn_inimigo() -> void:
 	e.set_meta("quebrado", false); e.set_meta("quebrado_tempo", 0.0); e.set_meta("sem_apanhar", 0.0)
 	e.set_meta("alerta", false); e.set_meta("preparando", 0.0); e.set_meta("ataque_tipo", "normal")
 	e.set_meta("chefe", chefe); e.set_meta("fases", 3 if chefe else 1)
-	var perigo := Label3D.new(); perigo.text = "⚠ PERIGO"; perigo.font_size = 64
-	perigo.position.y = 4.6*esc; perigo.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	perigo.modulate = Color(1,0.25,0.2); perigo.outline_size = 12; perigo.visible = false
+	e.set_meta("pernas", pernas); e.set_meta("corpo_monstro", corpo_m)
+	e.set_meta("barra_hp", fg_hp); e.set_meta("barra_postura", fg_pos)
+	e.set_meta("barra_larg", 1.86*esc)
+	e.set_meta("barras_node", barras); e.set_meta("esc", esc)
+	var perigo := Label3D.new(); perigo.text = "⚠ PERIGO"; perigo.font_size = 68
+	perigo.position.y = 4.85*esc; perigo.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	perigo.modulate = Color(1,0.25,0.2); perigo.outline_size = 13; perigo.visible = false
 	e.add_child(perigo); e.set_meta("perigo_label", perigo)
 	inimigos.append(e)
 
@@ -1552,12 +2525,20 @@ func ganhar_xp(qtd: float) -> void:
 		_montar_corpo()
 
 func _texto_flutuante(pos: Vector3, texto: String, cor: Color) -> void:
-	var l := Label3D.new(); l.text = texto; l.font_size = 54; l.modulate = cor
-	l.outline_size = 10; l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	add_child(l); l.global_position = pos
+	var crit := texto.begins_with("CRIT") or texto.contains("PERFEITA") or texto.contains("FATAL")
+	var l := Label3D.new(); l.text = texto
+	l.font_size = 104 if crit else 68
+	l.modulate = cor
+	l.outline_size = 16 if crit else 12
+	l.outline_modulate = Color(0.08,0.04,0.10,0.92)
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.no_depth_test = true
+	add_child(l); l.global_position = pos + Vector3(randf_range(-0.5,0.5),0,0)
+	l.scale = Vector3.ONE*0.55
 	var tw := create_tween(); tw.set_parallel(true)
-	tw.tween_property(l,"position:y",pos.y+2.4,0.85)
-	tw.tween_property(l,"modulate:a",0.0,0.85)
+	tw.tween_property(l,"scale",Vector3.ONE*(1.25 if crit else 1.0),0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(l,"position:y",pos.y+3.0,0.95)
+	tw.tween_property(l,"modulate:a",0.0,0.95).set_delay(0.18)
 	tw.chain().tween_callback(l.queue_free)
 
 func _sortear_drops(pos: Vector3, elite: bool) -> void:
@@ -1598,8 +2579,17 @@ func _criar_drop(pos: Vector3, item: Dictionary) -> void:
 		caixa(rb, Vector3.ZERO, Vector3(0.16,1.7,0.34), material_cor(cor,1.8))
 	else:
 		esfera(rb, Vector3.ZERO, 0.42, material_cor(cor,1.2))
-	var feixe := cilindro(rb, Vector3(0,4.2,0), 0.3, 8.4, material_cor(cor,0.9,0.34))
+	var feixe := cilindro_taper(rb, Vector3(0,7.0,0), 0.16, 0.44, 14.0, material_cor(cor,1.7,0.42), 16)
 	feixe.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var feixe_interno := cilindro_taper(rb, Vector3(0,7.0,0), 0.07, 0.20, 14.0, material_cor(cor.lightened(0.55),2.6,0.55), 12)
+	feixe_interno.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var gema := cone(rb, Vector3(0,1.55,0), 0.42, 0.95, material_cor(cor,2.4), 6)
+	gema.rotation.x = PI
+	gema.set_meta("gema_drop", true)
+	if item.raridade >= 2:
+		var luz_drop := OmniLight3D.new(); luz_drop.light_color = cor
+		luz_drop.light_energy = 1.6; luz_drop.omni_range = 11
+		luz_drop.position.y = 1.6; rb.add_child(luz_drop)
 	if item.raridade >= 2:
 		var rot := Label3D.new(); rot.text = item.nome; rot.font_size = 40; rot.position.y = 1.6
 		rot.billboard = BaseMaterial3D.BILLBOARD_ENABLED; rot.modulate = cor; rot.outline_size = 8
@@ -1619,6 +2609,10 @@ func _atualizar_drops(delta: float) -> void:
 			drops.erase(d); continue
 		d.set_meta("idade", float(d.get_meta("idade"))+delta)
 		var dist: float = d.global_position.distance_to(player.global_position)
+		for filho in d.get_children():
+			if filho.has_meta("gema_drop"):
+				filho.rotation.y += delta*3.4
+				filho.position.y = 1.55 + sin(tempo*3.2)*0.22
 		if float(d.get_meta("idade")) > 0.7 and dist < 7.5:
 			d.global_position = d.global_position.lerp(player.global_position+Vector3(0,1.8,0), delta*7)
 		if dist < 2.0 and float(d.get_meta("idade")) > 0.7:
@@ -1874,19 +2868,22 @@ func _aplicar_qualidade() -> void:
 	sol.directional_shadow_max_distance = float(gfx.sombra_dist)
 	sol.shadow_blur = [0.6,1.0,1.6,2.4][int(gfx.sombras)]
 	sol.shadow_opacity = [0.0,0.55,0.75,0.9][int(gfx.sombras)]
-	sol.light_energy = [0.95,1.15,1.3,1.45][int(gfx.iluminacao)]
+	sol.shadow_blur = [0.7,1.3,1.9,2.6][int(gfx.sombras)]
+	sol.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if int(gfx.sombras) >= 2 else DirectionalLight3D.SHADOW_ORTHOGONAL
 	# ambiente: bloom, brilho, reflexos, névoa/visão
 	if ambiente and ambiente.environment:
 		var env: Environment = ambiente.environment
 		env.glow_enabled = bool(gfx.bloom)
-		env.glow_intensity = [0.15,0.35,0.55,0.8][int(gfx.iluminacao)]
+		env.glow_intensity = [0.18,0.42,0.60,0.82][int(gfx.iluminacao)]
+		env.tonemap_exposure = [0.92,0.98,1.02,1.05][int(gfx.iluminacao)]
 		env.adjustment_enabled = true
 		env.adjustment_brightness = float(gfx.brilho)
-		env.adjustment_contrast = 1.02
-		env.adjustment_saturation = 1.08
+		env.adjustment_contrast = 1.045
+		env.adjustment_saturation = 1.13
 		env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY if int(gfx.reflexos) > 0 else Environment.REFLECTION_SOURCE_DISABLED
-		env.ambient_light_energy = [0.5,0.75,0.95,1.1][int(gfx.iluminacao)]
-		env.fog_density = [0.0011,0.00055,0.00032,0.00018][int(gfx.visao)] * (1.9 if bool(gfx.dof) else 1.0)
+		env.ambient_light_energy = [0.30,0.45,0.58,0.70][int(gfx.iluminacao)]
+		fog_base = [0.00085,0.00042,0.00026,0.00015][int(gfx.visao)] * (1.7 if bool(gfx.dof) else 1.0)
+		env.fog_density = fog_base
 	if camera:
 		camera.far = [900.0,1600.0,2600.0,4200.0][int(gfx.visao)]
 		var attrs := CameraAttributesPractical.new()
@@ -1894,13 +2891,15 @@ func _aplicar_qualidade() -> void:
 		attrs.dof_blur_far_distance = 90.0
 		attrs.dof_blur_amount = 0.08
 		camera.attributes = attrs
-	# água e reflexos
+	# agua (shader) e reflexos
 	agua_vel = [0.35,0.8,1.25,1.8][int(gfx.agua)]
-	if oceano and oceano.material_override:
-		var om: StandardMaterial3D = oceano.material_override
-		om.roughness = [0.65,0.35,0.18,0.07][int(gfx.agua)]
-		om.metallic = [0.0,0.15,0.35,0.6][int(gfx.reflexos)]
-		om.albedo_color.a = [0.94,0.88,0.82,0.76][int(gfx.agua)]
+	if oceano and oceano.material_override is ShaderMaterial:
+		var osm: ShaderMaterial = oceano.material_override
+		osm.set_shader_parameter("velocidade", agua_vel)
+		osm.set_shader_parameter("detalhe", [0.25,0.7,1.0,1.35][int(gfx.agua)])
+		var alfa_agua: float = [0.96,0.92,0.89,0.85][int(gfx.agua)]
+		osm.set_shader_parameter("cor_profunda", Color(0.015,0.16,0.30,alfa_agua))
+		osm.set_shader_parameter("cor_rasa", Color(0.05,0.42,0.55,alfa_agua-0.03))
 	# texturas / anisotrópico nos materiais já criados
 	var filtro: BaseMaterial3D.TextureFilter = [BaseMaterial3D.TEXTURE_FILTER_LINEAR,BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS,BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC,BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC][int(gfx.anisotropico)]
 	for chave in mat_cache:
@@ -1908,51 +2907,133 @@ func _aplicar_qualidade() -> void:
 		m.texture_filter = filtro
 		m.uv1_scale = Vector3.ONE * [1.6,3.0,4.6,6.5][int(gfx.texturas)]
 		m.metallic = [0.0,0.04,0.1,0.18][int(gfx.reflexos)]
-	# nuvens: quantidade visível e opacidade
+	# nuvens: quantidade visivel conforme a aba de graficos
 	if nuvens:
 		var frac: float = [0.0,0.45,0.8,1.0][int(gfx.nuvens)]
 		var total: int = nuvens.get_child_count()
 		for i in total:
 			nuvens.get_child(i).visible = float(i) < float(total)*frac
+	# vento da grama acompanha a vegetacao
+	for chave_grama in grama_mats:
+		(grama_mats[chave_grama] as ShaderMaterial).set_shader_parameter("vento", [0.4,0.85,1.15,1.4][int(gfx.vegetacao)])
 	# chuva/partículas ambientes
 	if chuva: chuva.amount = [220,520,900,1400][int(gfx.particulas)]
 	chunk_atual = Vector2i(99999,99999)
 	_atualizar_chunks(true)
 
 func _atualizar_sol_clima(delta: float) -> void:
-	var ang := dia*TAU - PI/2
-	sol.rotation_degrees = Vector3(rad_to_deg(ang)*0.72, -35, 0)
+	# sol acima do horizonte durante o dia (a formula antiga apontava a luz
+	# para cima e o terreno so recebia o ambiente azul-esverdeado)
 	var altura_sol := sin(dia*TAU)
-	sol.light_energy = clampf(0.22 + altura_sol*1.15, 0.12, 1.35)
-	sol.light_color = Color(1,0.72,0.48).lerp(Color(1,0.97,0.9), clampf(altura_sol+0.25,0,1))
-	if ambiente and ambiente.environment and ambiente.environment.sky:
-		var sm: ProceduralSkyMaterial = ambiente.environment.sky.sky_material
-		var noite := clampf(0.5-altura_sol,0,1)
-		sm.sky_top_color = Color(0.18,0.42,0.78).lerp(Color(0.02,0.05,0.16), noite)
-		sm.sky_horizon_color = Color(0.75,0.85,0.95).lerp(Color(0.85,0.45,0.3), clampf(1-absf(altura_sol),0,1)*0.75)
+	var ang_dia := (dia-0.25)*TAU
+	sol.rotation_degrees = Vector3(-(16.0+46.0*clampf(altura_sol,0.0,1.0)), rad_to_deg(ang_dia)*0.85-30.0, 0)
+	var dia_fator := clampf(altura_sol*1.6+0.35, 0.0, 1.0)
+	sol.light_energy = clampf(0.14 + altura_sol*0.95, 0.10, 1.08) * [0.85,1.0,1.07,1.13][int(gfx.iluminacao)]
+	sol.light_color = Color(1,0.62,0.38).lerp(Color(1,0.96,0.87), clampf(altura_sol+0.30,0,1))
+	sol.shadow_opacity = [0.0,0.62,0.78,0.90][int(gfx.sombras)] * clampf(dia_fator+0.25,0.25,1.0)
 	if player == null: return
 	var t := territorio_em(Vector2(player.global_position.x,player.global_position.z))
 	var clima: String = t.clima
-	chuva.emitting = jogando and clima in ["tempestade","neve","cinzas","folhas"]
+	# nevoa e ceu por territorio (deserto quente/dourado, pantano densa, norte fria)
+	var fog_cor := Color(0.78,0.84,0.90)
+	var fog_mult := 1.0
+	var ceu_topo := Color(0.08,0.30,0.70)
+	var ceu_horiz := Color(0.70,0.81,0.92)
+	match t.nome:
+		"Deserto de Vidro":
+			fog_cor = Color(0.96,0.80,0.55); fog_mult = 1.35
+			ceu_topo = Color(0.16,0.42,0.78); ceu_horiz = Color(0.98,0.84,0.62)
+		"Pântano das Brumas":
+			fog_cor = Color(0.55,0.66,0.60); fog_mult = 3.1
+			ceu_topo = Color(0.20,0.36,0.42); ceu_horiz = Color(0.62,0.72,0.68)
+		"Tundra de Gelo Azul", "Vale dos Cristais":
+			fog_cor = Color(0.82,0.89,0.98); fog_mult = 1.25
+			ceu_topo = Color(0.14,0.36,0.74); ceu_horiz = Color(0.86,0.91,0.98)
+		"Terras de Obsidiana":
+			fog_cor = Color(0.52,0.42,0.52); fog_mult = 2.0
+			ceu_topo = Color(0.24,0.20,0.38); ceu_horiz = Color(0.78,0.55,0.48)
+		"Floresta Âmbar":
+			fog_cor = Color(0.92,0.78,0.58); fog_mult = 1.15
+			ceu_horiz = Color(0.95,0.84,0.66)
+		"Arquipélago Flutuante de Zephyrn":
+			fog_cor = Color(0.72,0.90,0.90); fog_mult = 0.8
+			ceu_topo = Color(0.12,0.46,0.72); ceu_horiz = Color(0.80,0.94,0.94)
+	if ambiente and ambiente.environment:
+		var env: Environment = ambiente.environment
+		var noite := clampf(0.45-altura_sol,0,1)
+		env.fog_light_color = fog_cor.lerp(Color(0.10,0.14,0.24), noite*0.85)
+		env.fog_density = lerpf(env.fog_density, fog_base*fog_mult, clampf(delta*1.6,0,1))
+		env.ambient_light_energy = [0.30,0.45,0.58,0.70][int(gfx.iluminacao)] * lerpf(0.42,1.0,dia_fator)
+		if env.sky:
+			var sm: ProceduralSkyMaterial = env.sky.sky_material
+			sm.sky_top_color = ceu_topo.lerp(Color(0.015,0.04,0.13), noite)
+			var por_do_sol := clampf(1.0-absf(altura_sol),0,1)
+			sm.sky_horizon_color = ceu_horiz.lerp(Color(0.98,0.52,0.30), por_do_sol*0.55).lerp(Color(0.05,0.08,0.18), noite*0.8)
+			sm.ground_horizon_color = sm.sky_horizon_color.darkened(0.12)
+			sm.sun_angle_max = lerpf(30.0, 19.0, dia_fator)
+	# aurora boreal + estrelas no norte ao entardecer/noite
+	var forca_aurora := 0.0
+	if t.cont == 1:
+		forca_aurora = clampf(0.35-altura_sol, 0.0, 1.0)
+		if t.nome == "Tundra de Gelo Azul": forca_aurora *= 1.25
+	if aurora:
+		aurora.visible = forca_aurora > 0.03
+		if aurora.visible:
+			aurora.global_position = Vector3(player.global_position.x, 40.0, player.global_position.z-1250.0)
+			for cortina in aurora.get_children():
+				(cortina.material_override as ShaderMaterial).set_shader_parameter("forca", clampf(forca_aurora,0,1)*1.2)
+	if estrelas:
+		estrelas.visible = altura_sol < 0.08
+		if estrelas.visible:
+			estrelas.global_position = player.global_position
+	# precipitacao por clima (chuva, neve, cinzas, folhas ambar, poeira)
+	chuva.emitting = jogando and clima in ["tempestade","neve","cinzas","folhas","poeira"]
 	if chuva.emitting:
 		var ppm: ParticleProcessMaterial = chuva.process_material
+		var quad_mat: StandardMaterial3D = (chuva.draw_pass_1 as QuadMesh).material
 		match clima:
-			"neve": ppm.initial_velocity_min = 7; ppm.initial_velocity_max = 12; ppm.color = Color(1,1,1,0.9)
-			"cinzas": ppm.initial_velocity_min = 5; ppm.initial_velocity_max = 9; ppm.color = Color(0.45,0.4,0.4,0.8)
-			"folhas": ppm.initial_velocity_min = 3; ppm.initial_velocity_max = 6; ppm.color = Color(1,0.62,0.2,0.95)
-			_: ppm.initial_velocity_min = 34; ppm.initial_velocity_max = 48; ppm.color = Color(0.75,0.88,1,0.75)
-	# cor das nuvens por clima/horário
-	if nuvens:
-		var cor_nuvem := Color(1,1,1,0.52)
+			"neve":
+				ppm.initial_velocity_min = 6; ppm.initial_velocity_max = 11
+				ppm.direction = Vector3(0.35,-1,0.1); ppm.spread = 16
+				quad_mat.albedo_color = Color(1,1,1,0.92)
+				(chuva.draw_pass_1 as QuadMesh).size = Vector2(0.22,0.22)
+			"cinzas":
+				ppm.initial_velocity_min = 4.5; ppm.initial_velocity_max = 8.5
+				ppm.direction = Vector3(0.4,-1,0.15); ppm.spread = 18
+				quad_mat.albedo_color = Color(0.55,0.48,0.48,0.85)
+				(chuva.draw_pass_1 as QuadMesh).size = Vector2(0.20,0.20)
+			"folhas":
+				ppm.initial_velocity_min = 2.6; ppm.initial_velocity_max = 5.2
+				ppm.direction = Vector3(0.55,-1,0.25); ppm.spread = 26
+				quad_mat.albedo_color = Color(1,0.62,0.20,0.96)
+				(chuva.draw_pass_1 as QuadMesh).size = Vector2(0.34,0.26)
+			"poeira":
+				ppm.initial_velocity_min = 9; ppm.initial_velocity_max = 16
+				ppm.direction = Vector3(0.95,-0.35,0.3); ppm.spread = 20
+				quad_mat.albedo_color = Color(0.96,0.80,0.52,0.55)
+				(chuva.draw_pass_1 as QuadMesh).size = Vector2(0.30,0.10)
+			_:
+				ppm.initial_velocity_min = 36; ppm.initial_velocity_max = 50
+				ppm.direction = Vector3(0.14,-1,0); ppm.spread = 5
+				quad_mat.albedo_color = Color(0.75,0.88,1,0.72)
+				(chuva.draw_pass_1 as QuadMesh).size = Vector2(0.06,0.80)
+	# cor das nuvens por clima/horario (materiais compartilhados; visibilidade
+	# continua sendo da aba de graficos — nao sobrescrever aqui)
+	if not nuvens_mats.is_empty():
+		var tinta := Color.WHITE
 		match clima:
-			"tempestade": cor_nuvem = Color(0.32,0.36,0.44,0.78)
-			"cinzas": cor_nuvem = Color(0.42,0.36,0.34,0.72)
-			"poeira": cor_nuvem = Color(0.92,0.78,0.55,0.5)
-			"neve": cor_nuvem = Color(0.9,0.94,1,0.66)
-		if altura_sol < 0.18: cor_nuvem = cor_nuvem.lerp(Color(1,0.55,0.38,0.62), 0.55)
-		for n in nuvens.get_children():
-			n.visible = qualidade > 0 or n.get_index() % 3 == 0
-			(n.material_override as StandardMaterial3D).albedo_color = cor_nuvem
+			"tempestade": tinta = Color(0.42,0.46,0.56)
+			"cinzas": tinta = Color(0.58,0.50,0.50)
+			"poeira": tinta = Color(1.02,0.88,0.68)
+			"neve": tinta = Color(0.94,0.97,1.04)
+			"folhas": tinta = Color(1.04,0.92,0.80)
+		if altura_sol < 0.22:
+			tinta = tinta.lerp(Color(1.05,0.62,0.46), clampf(0.55-absf(altura_sol),0,0.55))
+		if altura_sol < -0.25:
+			tinta = tinta.lerp(Color(0.30,0.36,0.52), 0.75)
+		for m in nuvens_mats:
+			var base: Color = m.get_meta("base")
+			m.albedo_color = Color(base.r*tinta.r, base.g*tinta.g, base.b*tinta.b, base.a)
 
 func _salvar_jogo() -> void:
 	var cfg := ConfigFile.new()
@@ -2034,6 +3115,10 @@ func _rodar_selftest() -> void:
 	_iniciar_mira(0)
 	if mirando != 0: falhas.append("mira")
 	_cancelar_mira()
+	_atualizar_hud()
+	if cam_dist > 13.0: falhas.append("camera longe")
+	for b in ui["botoes_skill"]:
+		if b.text.length() > 16: falhas.append("rotulo skill longo: " + b.text)
 	if falhas.is_empty():
 		print("AETHERIA_SELFTEST_PASS")
 	else:
@@ -2044,39 +3129,80 @@ func _rodar_selftest() -> void:
 func _preparar_screenshot() -> void:
 	jogando = true
 	fechar_paineis()
-	qualidade = 2
+	_aplicar_preset_gfx(2) # Alto p/ mostrar o visual novo
 	match screenshot_modo:
 		"capital":
-			_teleportar(Vector3(-4200,0,1010), true); cam_yaw = 0.25; cam_pitch = -0.42; cam_dist = 21
+			dia = 0.355
+			_teleportar(Vector3(-4200,0,972), true)
+			cam_yaw = 0.42; cam_pitch = -0.30; cam_dist = 12.5
+			corpo.rotation.y = 0.55
 		"combate":
-			_teleportar(Vector3(-6000,0,2700), true); cam_yaw = 0.7; cam_pitch = -0.5; cam_dist = 16
+			dia = 0.40
+			_teleportar(Vector3(-5980,0,2640), true)
+			cam_yaw = 0.65; cam_pitch = -0.34; cam_dist = 11.5
+			corpo.rotation.y = 2.55
 			for i in 5: _spawn_inimigo()
-			postura = 42; combo = 48; combo_variedade = {"a":true,"b":true,"c":true}; _atualizar_combo_ui()
-			_efeito(player.global_position+Vector3(3,2,3), Color(0.72,0.4,1), 90, 14)
-			_criar_drop(player.global_position+Vector3(4,0,2), _gerar_arma("Duelista", true))
+			postura = 42; combo = 48; combo_tempo = 99; combo_variedade = {"a":true,"b":true,"c":true}; _atualizar_combo_ui()
+			ex_carga = 100
 			if inimigos.size() > 0:
 				var e0: Node3D = inimigos[0]
-				e0.global_position = player.global_position + Vector3(4.5,0,3.5)
+				e0.global_position = player.global_position + Vector3(-3.4,0,-3.2)
+				e0.global_position.y = altura_em(e0.global_position.x, e0.global_position.z)
+				e0.rotation.y = atan2(player.global_position.x-e0.global_position.x, player.global_position.z-e0.global_position.z)
 				e0.set_meta("postura", float(e0.get_meta("postura_max"))*0.86)
-				e0.set_meta("alerta", true)
+				e0.set_meta("alerta", false)
+				e0.set_meta("velocidade", 0.0)
 				alvo_atual = e0
-			_efeito(player.global_position+Vector3(1.6,2.2,1.2), Color(1,0.9,0.45), 90, 15)
-			_texto_flutuante(player.global_position+Vector3(0,4.2,0), "DEFLEXÃO PERFEITA!", Color(1,0.85,0.35))
+			for i in range(1, inimigos.size()):
+				var ei: Node3D = inimigos[i]
+				var ang_i := -1.15 + float(i)*0.62
+				ei.global_position = player.global_position + Vector3(sin(ang_i)*13.5,0,-cos(ang_i)*13.5)
+				ei.global_position.y = altura_em(ei.global_position.x, ei.global_position.z)
+				ei.rotation.y = atan2(player.global_position.x-ei.global_position.x, player.global_position.z-ei.global_position.z)
+				ei.set_meta("alerta", false)
+				ei.set_meta("velocidade", 0.0)
+			_criar_drop(player.global_position+Vector3(3.4,0,-1.6), _gerar_arma("Duelista", true))
 			_banner("⚔ Deflexão perfeita — postura do inimigo quase quebrada!")
 		"norte":
-			_teleportar(Vector3(200,0,-5050), true); cam_yaw = -0.3; cam_pitch = -0.4; cam_dist = 23; dia = 0.44
+			dia = 0.545 # crepusculo: aurora boreal visivel sobre a tundra
+			_teleportar(Vector3(700,0,-6185), true)
+			cam_yaw = 0.35; cam_pitch = -0.27; cam_dist = 12.5
+			corpo.rotation.y = 0.5
 		"deserto":
-			_teleportar(Vector3(5200,0,2850), true); cam_yaw = 2.6; cam_pitch = -0.42; cam_dist = 22; dia = 0.42
+			dia = 0.30 # manha ensolarada: areia dourada, palmeiras e oasis
+			_teleportar(Vector3(4600,0,1635), true)
+			cam_yaw = 0.35; cam_pitch = -0.30; cam_dist = 12.5
+			corpo.rotation.y = 0.45
 		"graficos":
-			_teleportar(Vector3(-4200,0,1010), true)
+			dia = 0.36
+			_teleportar(Vector3(-4200,0,972), true)
+			cam_yaw = 0.42; cam_pitch = -0.30; cam_dist = 12.5
 			_abrir_painel("config")
 		"hud":
-			_teleportar(Vector3(-4200,0,1010), true); cam_yaw = 0.25; cam_pitch = -0.42
+			dia = 0.36
+			_teleportar(Vector3(-4200,0,972), true)
+			cam_yaw = 0.42; cam_pitch = -0.30; cam_dist = 12.5
+			corpo.rotation.y = 0.55
 			_entrar_editor_hud()
-	_aplicar_qualidade()
 	aplicar_layout_hud()
+	_atualizar_sol_clima(0.5)
 	await get_tree().create_timer(2.2).timeout
 	_atualizar_chunks(true)
+	_atualizar_sol_clima(0.5)
+	if screenshot_modo == "combate":
+		hp = hp_max; postura = 42; combo = 48; combo_tempo = 99; _atualizar_combo_ui()
+		_banner("⚔ Deflexão perfeita!")
+		# efeitos disparados logo antes da captura p/ estarem vivos na foto
+		var cor_c: Color = CLASSES[classe_atual].cor
+		_animar_ataque()
+		_efeito(player.global_position+Vector3(-1.8,2.4,-1.7), Color(1,0.9,0.45), 150, 18, 0.95)
+		_flash(player.global_position+Vector3(-1.8,2.4,-1.7), Color(1,0.88,0.5), 1.9, 0.5)
+		_efeito(player.global_position+Vector3(0,2.0,0), cor_c, 110, 12, 1.0)
+		_anel(player.global_position, cor_c, 5.0)
+		_lancar_projetil(Vector3(-0.62,0,-0.78).normalized(), 30.0, cor_c, 30.0)
+		_texto_flutuante(player.global_position+Vector3(0,4.6,0), "DEFLEXÃO PERFEITA!", Color(1,0.85,0.35))
+		_texto_flutuante(player.global_position+Vector3(-3.4,5.4,-3.2), "CRIT 148", Color(1,0.55,0.2))
+		await get_tree().create_timer(0.14).timeout
 	await get_tree().process_frame
 	await get_tree().process_frame
 	var img := get_viewport().get_texture().get_image()
@@ -2085,7 +3211,6 @@ func _preparar_screenshot() -> void:
 	print("AETHERIA_SCREENSHOT " + ProjectSettings.globalize_path(caminho))
 	get_tree().quit()
 
-# ---------- combate de postura / deflexão / perigo / gancho / furtivo ----------
 func _iniciar_defesa() -> void:
 	if not jogando or atordoado > 0: return
 	defendendo = true
@@ -2147,8 +3272,13 @@ func _tentar_execucao() -> bool:
 func _golpe_fatal(e: Node3D, furtivo_exec: bool) -> void:
 	var fases: int = int(e.get_meta("fases",1))
 	_animar_ataque()
-	_efeito(e.global_position+Vector3(0,2,0), Color(1,0.3,0.25), 130, 16)
-	_anel(e.global_position, Color(1,0.35,0.3), 6.5)
+	_slowmo(0.28, 0.55)
+	_efeito(e.global_position+Vector3(0,2.2,0), Color(1,0.3,0.25), 220, 20, 1.1)
+	_efeito(e.global_position+Vector3(0,3.4,0), Color(1,0.85,0.5), 110, 13, 0.9)
+	_flash(e.global_position+Vector3(0,2.4,0), Color(1,0.45,0.35), 3.4, 0.5)
+	_anel(e.global_position, Color(1,0.35,0.3), 7.5)
+	_luz_temp(e.global_position+Vector3(0,3,0), Color(1,0.4,0.3), 3.6, 26, 0.8)
+	cam_shake = maxf(cam_shake, 0.34)
 	_tocar_deflexao(true)
 	_registrar_hit("execucao")
 	if fases > 1:
@@ -2175,7 +3305,13 @@ func _aplicar_postura_inimigo(e: Node3D, qtd: float) -> void:
 		var simbolo: Label3D = e.get_meta("perigo_label", null)
 		if simbolo: simbolo.visible = false
 		_banner("🔴 Postura do inimigo quebrada — GOLPE FATAL com F!")
-		_efeito(e.global_position+Vector3(0,2.4,0), Color(1,0.4,0.3), 80, 12)
+		_efeito(e.global_position+Vector3(0,2.6,0), Color(1,0.4,0.3), 170, 17, 1.05)
+		_efeito(e.global_position+Vector3(0,4.0,0), Color(1,0.8,0.4), 80, 11, 0.9)
+		_flash(e.global_position+Vector3(0,2.8,0), Color(1,0.5,0.35), 3.0, 0.45)
+		_anel(e.global_position, Color(1,0.4,0.3), 6.5)
+		_luz_temp(e.global_position+Vector3(0,3,0), Color(1,0.45,0.3), 3.0, 24, 0.7)
+		_texto_flutuante(e.global_position+Vector3(0,5.2,0), "POSTURA QUEBRADA!", Color(1,0.42,0.32))
+		cam_shake = maxf(cam_shake, 0.26)
 		_tocar_deflexao(true)
 
 func _resolver_ataque_inimigo(e: Node3D, dist: float) -> void:
@@ -2210,8 +3346,14 @@ func _resolver_ataque_inimigo(e: Node3D, dist: float) -> void:
 		if defesa_tempo <= 0.2:
 			# deflexão perfeita: faíscas, som metálico, postura do inimigo sobe muito
 			_aplicar_postura_inimigo(e, 34.0)
-			_efeito(player.global_position+Vector3(0,2,0), Color(1,0.9,0.45), 85, 15)
-			_texto_flutuante(player.global_position+Vector3(0,3.8,0), "DEFLEXÃO PERFEITA!", Color(1,0.85,0.35))
+			var ponto_deflexao := player.global_position + (e.global_position-player.global_position).normalized()*1.6 + Vector3(0,2.3,0)
+			_efeito(ponto_deflexao, Color(1,0.9,0.45), 150, 19, 0.85)
+			_efeito(ponto_deflexao, Color(1,1,0.92), 60, 12, 0.6)
+			_flash(ponto_deflexao, Color(1,0.88,0.5), 1.9, 0.34)
+			_anel(player.global_position, Color(1,0.85,0.4), 3.6)
+			_luz_temp(ponto_deflexao, Color(1,0.85,0.45), 2.8, 18, 0.45)
+			cam_shake = maxf(cam_shake, 0.13)
+			_texto_flutuante(player.global_position+Vector3(0,4.4,0), "DEFLEXÃO PERFEITA!", Color(1,0.85,0.35))
 			_tocar_deflexao(false)
 			ex_carga = minf(100, ex_carga+7)
 			_registrar_hit("deflexao")
