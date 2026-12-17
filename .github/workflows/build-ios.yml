@@ -73,7 +73,7 @@ jobs:
     # macos-15 (arm64, Xcode 16.x por padrão): compatível com o template
     # iOS do Godot 4.4.1. Não use macos-14 (aposentado pelo GitHub em
     # nov/2026) nem macos-latest sem testar (salta para a imagem mais nova).
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
 
     steps:
