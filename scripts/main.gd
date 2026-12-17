@@ -619,6 +619,26 @@ func _criar_marcos_epicos() -> void:
 			var seg := caixa(rio, Vector3(x, altura_em(wx,wz)-cfg_rio[0].y+0.55, z), Vector3(23,0.35,3.6), material("agua", Color(0.45,0.72,0.92), 0.12, 0.25))
 			seg.rotation.y = -cos(i*0.55)*0.5
 			seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ilha_flutuante(marcos, Vector3(-3650,360,1750), 1.25, false)
+	_ilha_flutuante(marcos, Vector3(1050,390,-5450), 1.45, true)
+	_ilha_flutuante(marcos, Vector3(5850,350,1850), 1.3, false)
+	# cristais flutuantes ao redor da capital e de Zephyrn
+	var r_marcos := RandomNumberGenerator.new(); r_marcos.seed = 31415
+	for centro_cristal in [Vector3(-4200,0,900), Vector3(2700,95,-4600), Vector3(200,0,-5200)]:
+		for i in 7:
+			var ang_cc := TAU*float(i)/7.0 + r_marcos.randf_range(-0.2,0.2)
+			var cristal_m := Node3D.new()
+			cristal_m.position = centro_cristal + Vector3(cos(ang_cc)*r_marcos.randf_range(190,330), r_marcos.randf_range(85,175), sin(ang_cc)*r_marcos.randf_range(190,330))
+			marcos.add_child(cristal_m)
+			cone(cristal_m, Vector3.ZERO, 4.2, 19, material("cristal",Color(0.78,0.88,1.12),0.2,1.35), 7)
+			cone(cristal_m, Vector3(0,-11,0), 3.0, 11, material("cristal",Color(0.68,0.80,1.05),0.2,1.1), 7).rotation.x = PI
+			cristal_m.set_meta("tipo_vida", "cristal")
+			cristal_m.set_meta("centro_vida", cristal_m.position)
+			cristal_m.set_meta("raio_vida", 0.0)
+			cristal_m.set_meta("vel_vida", 0.4)
+			cristal_m.set_meta("fase_vida", r_marcos.randf()*TAU)
+			cristal_m.set_meta("cristal_flutuante", true)
+			vida_movel.append(cristal_m)
 	# duas luas no ceu
 	luas = Node3D.new(); add_child(luas)
 	var lua1 := esfera(luas, Vector3(-1500,1250,-2600), 105, material_cor(Color(0.92,0.95,1),0.85))
@@ -1315,6 +1335,821 @@ func _povoar_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) ->
 			var bx := origem.x + r.randf()*CHUNK; var bz := origem.y + r.randf()*CHUNK
 			if _dist_cidade_mais_perto(Vector2(bx,bz)) < 58.0: continue
 			_criar_barril(raiz, Vector3(bx-(origem.x+CHUNK/2), altura_em(bx,bz)+1.2, bz-(origem.y+CHUNK/2)))
+	_detalhes_chunk(raiz, k, origem, t)
+
+# ---------- detalhes do mundo (densidade por qualidade) ----------
+var vida_movel := []
+var detalhe_fator := 1.0
+
+func _dens() -> float:
+	return [0.35, 0.75, 1.2, 1.8][clampi(int(gfx.vegetacao), 0, 3)]
+
+func _qtd(base: int) -> int:
+	return maxi(0, int(round(float(base) * _dens() * detalhe_fator)))
+
+func _sem_sombra_pequenos(raiz: Node) -> void:
+	for filho in raiz.find_children("*", "MeshInstance3D", true, false):
+		var mi := filho as MeshInstance3D
+		if mi.mesh and mi.get_aabb().size.length() < 2.6:
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+func _particulas_detalhe(pai: Node, pos: Vector3, cor: Color, qtd: int, vel: float, grav: float, tam: float, vida := 2.6, caixa_ext := Vector3(2.5,0.6,2.5)) -> GPUParticles3D:
+	var p := GPUParticles3D.new()
+	p.amount = maxi(2, int(qtd * [0.3,0.7,1.15,1.7][clampi(int(gfx.particulas),0,3)]))
+	p.lifetime = vida
+	p.local_coords = false
+	p.visibility_aabb = AABB(Vector3(-26,-16,-26), Vector3(52,42,52))
+	var ppm := ParticleProcessMaterial.new()
+	ppm.direction = Vector3(0.25, 1 if grav > 0 else -1, 0.1)
+	ppm.spread = 38.0
+	ppm.initial_velocity_min = vel * 0.55
+	ppm.initial_velocity_max = vel
+	ppm.gravity = Vector3(0, grav, 0)
+	ppm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	ppm.emission_box_extents = caixa_ext
+	ppm.angular_velocity_min = -120.0
+	ppm.angular_velocity_max = 120.0
+	ppm.scale_min = 0.7
+	ppm.scale_max = 1.35
+	p.process_material = ppm
+	var quad := QuadMesh.new()
+	quad.size = Vector2(tam, tam)
+	var qm := material_cor(cor, 1.1, 0.82).duplicate() as StandardMaterial3D
+	qm.albedo_texture = textura_suave
+	qm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	qm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	quad.material = qm
+	p.draw_pass_1 = quad
+	p.position = pos
+	pai.add_child(p)
+	return p
+
+func _placa_direcao(pai: Node, pos: Vector3, texto: String, rot_y: float, cor := Color(0.96,0.90,0.76)) -> Node3D:
+	var placa := Node3D.new()
+	placa.position = pos
+	placa.rotation.y = rot_y
+	pai.add_child(placa)
+	cilindro(placa, Vector3(0,1.7,0), 0.14, 3.4, material("madeira_escura"))
+	caixa(placa, Vector3(0.85,2.95,0), Vector3(3.1,0.78,0.14), material("madeira"))
+	caixa(placa, Vector3(0.85,2.95,0.09), Vector3(2.9,0.58,0.05), material_cor(cor))
+	var rot := Label3D.new()
+	rot.text = texto
+	rot.font_size = 44
+	rot.pixel_size = 0.0085
+	rot.position = Vector3(0.85,2.95,0.16)
+	rot.modulate = Color(0.24,0.16,0.09)
+	placa.add_child(rot)
+	esfera(placa, Vector3(0,3.55,0), 0.22, material_cor(Color(1,0.8,0.42),1.2))
+	return placa
+
+func _saco(pai: Node, pos: Vector3, cor: Color, esc := 1.0) -> void:
+	var s := esfera(pai, pos + Vector3(0,0.52*esc,0), 0.62*esc, material_cor(cor), Vector3(1.05,0.92,0.95))
+	s.rotation.y = pos.x * 0.37
+	cilindro_taper(pai, pos + Vector3(0,1.12*esc,0), 0.16*esc, 0.30*esc, 0.42*esc, material_cor(cor.darkened(0.18)), 9)
+
+func _barril_decor(pai: Node, pos: Vector3, esc := 1.0) -> void:
+	if modelos.has("wooden_barrels_01"):
+		_instanciar_modelo("wooden_barrels_01", pai, pos, 0.52*esc, pos.x*0.61)
+		return
+	cilindro_taper(pai, pos+Vector3(0,0.72*esc,0), 0.52*esc, 0.60*esc, 1.45*esc, material("madeira"), 14)
+	for yy in [0.35, 1.08]:
+		var aro := toro(pai, pos+Vector3(0,yy*esc,0), 0.52*esc, 0.63*esc, material("madeira_escura"))
+		aro.scale.y = 0.32
+
+func _caixa_decor(pai: Node, pos: Vector3, esc := 1.0, rot_y := 0.0) -> void:
+	if modelos.has("wooden_crate_01"):
+		_instanciar_modelo("wooden_crate_01", pai, pos, 1.55*esc, rot_y)
+		return
+	var c := caixa(pai, pos+Vector3(0,0.72*esc,0), Vector3(1.45,1.45,1.45)*esc, material("madeira"))
+	c.rotation.y = rot_y
+	caixa(c, Vector3(0,0,0.74), Vector3(1.5,0.22,0.06), material("madeira_escura"))
+	caixa(c, Vector3(0,0,0.74), Vector3(0.22,1.5,0.06), material("madeira_escura"))
+
+func _lampiao(pai: Node, pos: Vector3, com_luz := false, cor := Color(1,0.76,0.42)) -> void:
+	if modelos.has("wooden_lantern_01") and not com_luz:
+		_instanciar_modelo("wooden_lantern_01", pai, pos, 1.15, pos.z*0.43)
+		return
+	cilindro_taper(pai, pos+Vector3(0,0.35,0), 0.42, 0.58, 0.7, material("pedra"), 10)
+	cilindro(pai, pos+Vector3(0,2.3,0), 0.11, 4.6, material("madeira_escura"))
+	caixa(pai, pos+Vector3(0,4.75,0), Vector3(0.78,1.0,0.78), material_cor(cor,2.5))
+	cone(pai, pos+Vector3(0,5.55,0), 0.78, 0.75, material("madeira_escura"), 4).rotation.y = PI/4
+	if com_luz:
+		var luz := OmniLight3D.new()
+		luz.light_color = cor
+		luz.light_energy = 0.95
+		luz.omni_range = 17.0
+		luz.position = pos + Vector3(0,4.8,0)
+		pai.add_child(luz)
+
+func _fogueira(pai: Node, pos: Vector3, r: RandomNumberGenerator, com_luz := true) -> void:
+	for i in 8:
+		var ang := TAU*float(i)/8.0
+		esfera(pai, pos+Vector3(cos(ang)*1.05,0.28,sin(ang)*1.05), r.randf_range(0.34,0.52), material("pedra",Color(0.72,0.72,0.76)), Vector3(1.15,0.72,1))
+	for i in 5:
+		var tronco := cilindro(pai, pos+Vector3(r.randf_range(-0.3,0.3),0.34,r.randf_range(-0.3,0.3)), 0.17, 1.9, material("casca"))
+		tronco.rotation.z = PI/2
+		tronco.rotation.y = r.randf()*TAU
+	esfera(pai, pos+Vector3(0,0.42,0), 0.62, material_cor(Color(1,0.48,0.16),2.8), Vector3(1.15,0.62,1.15))
+	cone(pai, pos+Vector3(0,1.05,0), 0.55, 1.55, material_cor(Color(1,0.68,0.24),2.6), 10)
+	_particulas_detalhe(pai, pos+Vector3(0,1.2,0), Color(1,0.62,0.24), 26, 2.4, 1.7, 0.34, 1.5, Vector3(0.55,0.25,0.55))
+	if com_luz:
+		var luz := OmniLight3D.new()
+		luz.light_color = Color(1,0.62,0.30)
+		luz.light_energy = 1.25
+		luz.omni_range = 20.0
+		luz.position = pos + Vector3(0,1.8,0)
+		pai.add_child(luz)
+
+func _criar_animal(pai: Node, pos: Vector3, tipo: String, cor: Color, r: RandomNumberGenerator) -> Node3D:
+	var a := Node3D.new()
+	a.position = pos
+	a.rotation.y = r.randf()*TAU
+	pai.add_child(a)
+	var escuro := cor.darkened(0.38)
+	var claro := cor.lightened(0.32)
+	if tipo == "cavalo":
+		esfera(a, Vector3(0,2.05,0), 1.15, material_cor(cor), Vector3(0.82,0.78,1.65))
+		var pescoco := cilindro_taper(a, Vector3(0,2.95,1.75), 0.34, 0.52, 1.9, material_cor(cor), 12)
+		pescoco.rotation.x = 0.72
+		var cabeca := Node3D.new(); cabeca.position = Vector3(0,3.75,2.45); a.add_child(cabeca)
+		caixa(cabeca, Vector3(0,-0.12,0.55), Vector3(0.62,0.72,1.55), material_cor(cor))
+		for sx in [-1,1]:
+			cone(cabeca, Vector3(sx*0.24,0.48,-0.15), 0.16, 0.55, material_cor(escuro), 8)
+			esfera(cabeca, Vector3(sx*0.34,0.12,0.45), 0.10, material_cor(Color(0.08,0.06,0.05),0.7))
+		caixa(a, Vector3(0,3.05,1.15), Vector3(0.28,1.65,1.15), material_cor(escuro)).rotation.x = 0.55
+		for sx in [-1,1]:
+			for sz in [-1,1]:
+				cilindro_taper(a, Vector3(sx*0.52,0.95,sz*1.15), 0.17, 0.23, 1.95, material_cor(cor), 10)
+				caixa(a, Vector3(sx*0.52,0.12,sz*1.15+0.12), Vector3(0.42,0.24,0.58), material_cor(Color(0.16,0.13,0.11)))
+		var rabo := cilindro_taper(a, Vector3(0,2.15,-2.05), 0.10, 0.34, 1.9, material_cor(escuro), 9)
+		rabo.rotation.x = -0.42
+		caixa(a, Vector3(0,2.92,-0.15), Vector3(1.35,0.34,1.55), material("madeira_escura"))
+		caixa(a, Vector3(0,2.68,-0.15), Vector3(1.55,0.55,1.85), material_cor(Color(0.55,0.16,0.18)))
+		a.set_meta("cabeca_animal", cabeca)
+	elif tipo == "galinha":
+		esfera(a, Vector3(0,0.62,0), 0.52, material_cor(cor), Vector3(0.9,0.82,1.18))
+		var cabeca_g := Node3D.new(); cabeca_g.position = Vector3(0,1.08,0.58); a.add_child(cabeca_g)
+		esfera(cabeca_g, Vector3.ZERO, 0.34, material_cor(claro))
+		cone(cabeca_g, Vector3(0,-0.05,0.48), 0.17, 0.48, material_cor(Color(1,0.62,0.18)), 8).rotation.x = PI/2
+		esfera(cabeca_g, Vector3(0,0.38,0), 0.20, material_cor(Color(0.88,0.16,0.16),0.5), Vector3(0.55,1.0,1.15))
+		for sx in [-1,1]:
+			esfera(cabeca_g, Vector3(sx*0.27,0.10,0.22), 0.07, material_cor(Color(0.05,0.04,0.04),0.8))
+			cilindro(a, Vector3(sx*0.20,0.22,0), 0.045, 0.48, material_cor(Color(1,0.66,0.22)))
+			esfera(a, Vector3(sx*0.48,0.72,-0.08), 0.42, material_cor(escuro), Vector3(0.35,0.72,1.05))
+		cone(a, Vector3(0,0.98,-0.72), 0.38, 0.95, material_cor(escuro), 8).rotation.x = -0.85
+		a.set_meta("cabeca_animal", cabeca_g)
+	elif tipo == "cachorro":
+		esfera(a, Vector3(0,0.92,0), 0.72, material_cor(cor), Vector3(0.78,0.72,1.45))
+		var cabeca_c := Node3D.new(); cabeca_c.position = Vector3(0,1.42,1.12); a.add_child(cabeca_c)
+		esfera(cabeca_c, Vector3.ZERO, 0.48, material_cor(cor))
+		caixa(cabeca_c, Vector3(0,-0.16,0.52), Vector3(0.52,0.42,0.78), material_cor(claro))
+		esfera(cabeca_c, Vector3(0,-0.08,0.95), 0.14, material_cor(Color(0.08,0.06,0.06),0.7))
+		for sx in [-1,1]:
+			esfera(cabeca_c, Vector3(sx*0.25,0.16,0.34), 0.09, material_cor(Color(0.05,0.04,0.04),0.8))
+			esfera(cabeca_c, Vector3(sx*0.42,0.28,-0.08), 0.34, material_cor(escuro), Vector3(0.42,1.05,0.72))
+			for sz in [-1,1]:
+				cilindro_taper(a, Vector3(sx*0.36,0.45,sz*0.72), 0.13, 0.17, 0.95, material_cor(cor), 9)
+		var rabo_c := cilindro_taper(a, Vector3(0,1.25,-1.22), 0.07, 0.16, 1.05, material_cor(escuro), 8)
+		rabo_c.rotation.x = -0.95
+		a.set_meta("rabo_animal", rabo_c)
+		a.set_meta("cabeca_animal", cabeca_c)
+	elif tipo == "passaro":
+		esfera(a, Vector3.ZERO, 0.42, material_cor(cor), Vector3(0.78,0.72,1.45))
+		esfera(a, Vector3(0,0.28,0.68), 0.30, material_cor(claro))
+		cone(a, Vector3(0,0.22,1.08), 0.14, 0.48, material_cor(Color(1,0.68,0.2)), 8).rotation.x = PI/2
+		var asas := []
+		for sx in [-1,1]:
+			var asa := Node3D.new(); asa.position = Vector3(sx*0.25,0.18,0); a.add_child(asa)
+			caixa(asa, Vector3(sx*1.05,0,-0.12), Vector3(2.15,0.09,0.78), material_cor(escuro))
+			asas.append(asa)
+		caixa(a, Vector3(0,0.05,-0.92), Vector3(0.72,0.08,0.72), material_cor(escuro))
+		a.set_meta("asas_animal", asas)
+	elif tipo == "borboleta":
+		cilindro(a, Vector3.ZERO, 0.09, 0.85, material_cor(Color(0.16,0.12,0.18))).rotation.x = PI/2
+		var asas_b := []
+		for sx in [-1,1]:
+			var asa_b := Node3D.new(); asa_b.position = Vector3(sx*0.08,0.08,0); a.add_child(asa_b)
+			esfera(asa_b, Vector3(sx*0.52,0,0.18), 0.52, material_cor(cor,0.9,0.88), Vector3(1.15,0.10,0.82))
+			esfera(asa_b, Vector3(sx*0.44,0,-0.38), 0.42, material_cor(claro,0.9,0.88), Vector3(1.0,0.10,0.72))
+			asas_b.append(asa_b)
+		a.set_meta("asas_animal", asas_b)
+	elif tipo == "peixe":
+		esfera(a, Vector3.ZERO, 0.42, material_cor(cor,0.65), Vector3(0.55,0.72,1.65))
+		cone(a, Vector3(0,0,-0.95), 0.48, 0.85, material_cor(claro,0.8), 8).rotation.x = -PI/2
+		cone(a, Vector3(0,0.48,-0.1), 0.34, 0.62, material_cor(claro,0.8), 8)
+		for sx in [-1,1]:
+			esfera(a, Vector3(sx*0.24,0.14,0.48), 0.08, material_cor(Color(0.04,0.05,0.07),1.0))
+	a.set_meta("tipo_vida", tipo)
+	a.set_meta("centro_vida", pos)
+	a.set_meta("raio_vida", r.randf_range(3.0, 9.0) if tipo in ["galinha","cachorro","borboleta"] else r.randf_range(10.0, 26.0))
+	a.set_meta("vel_vida", r.randf_range(0.22, 0.55))
+	a.set_meta("fase_vida", r.randf()*TAU)
+	vida_movel.append(a)
+	return a
+
+func _atualizar_vida_movel(delta: float) -> void:
+	for a in vida_movel.duplicate():
+		if not is_instance_valid(a):
+			vida_movel.erase(a)
+			continue
+		if player and a.global_position.distance_to(player.global_position) > 340.0:
+			continue
+		var tipo: String = str(a.get_meta("tipo_vida", ""))
+		var centro: Vector3 = a.get_meta("centro_vida", a.position)
+		var raio: float = float(a.get_meta("raio_vida", 6.0))
+		var vel: float = float(a.get_meta("vel_vida", 0.35))
+		var fase: float = float(a.get_meta("fase_vida", 0.0))
+		var ang := tempo * vel + fase
+		if tipo in ["galinha", "cachorro", "borboleta"]:
+			var px := centro.x + cos(ang) * raio * (0.65 + 0.35*sin(tempo*0.37+fase))
+			var pz := centro.z + sin(ang*1.23) * raio * 0.72
+			var py := centro.y + (1.15 + sin(tempo*2.7+fase)*0.55 if tipo == "borboleta" else absf(sin(tempo*7.0+fase))*0.10)
+			var anterior: Vector3 = a.position
+			a.position = Vector3(px, py, pz)
+			var dir: Vector3 = a.position - anterior
+			if dir.length() > 0.001:
+				a.rotation.y = lerp_angle(a.rotation.y, atan2(dir.x, dir.z), clampf(delta*7.0,0,1))
+		elif tipo == "passaro":
+			a.position = centro + Vector3(cos(ang)*raio, sin(tempo*0.9+fase)*2.2, sin(ang)*raio)
+			a.rotation.y = -ang
+			a.rotation.z = 0.22
+		elif tipo == "peixe":
+			var ciclo := fposmod(tempo*0.42 + fase, 1.0)
+			a.position = centro + Vector3(cos(fase)*ciclo*5.0, sin(ciclo*PI)*2.15 - 0.45, sin(fase)*ciclo*5.0)
+			a.rotation.x = cos(ciclo*PI) * -0.85
+			a.rotation.y = atan2(cos(fase), sin(fase))
+		elif tipo == "cavalo":
+			a.position.y = centro.y + sin(tempo*1.4+fase)*0.035
+		if a.has_meta("cabeca_animal"):
+			var cab: Node3D = a.get_meta("cabeca_animal")
+			if is_instance_valid(cab):
+				cab.rotation.x = sin(tempo*(3.4 if tipo == "galinha" else 1.5)+fase) * (0.48 if tipo == "galinha" else 0.16)
+				cab.rotation.y = sin(tempo*0.7+fase)*0.24
+		if a.has_meta("rabo_animal"):
+			var rabo: Node3D = a.get_meta("rabo_animal")
+			if is_instance_valid(rabo):
+				rabo.rotation.z = sin(tempo*8.0+fase)*0.55
+		if a.has_meta("asas_animal"):
+			var asas: Array = a.get_meta("asas_animal")
+			for i in asas.size():
+				var asa: Node3D = asas[i]
+				if is_instance_valid(asa):
+					var sinal := -1.0 if i == 0 else 1.0
+					asa.rotation.z = sinal * (0.18 + sin(tempo*(13.0 if tipo == "borboleta" else 7.5)+fase)*0.72)
+		if a.has_meta("cristal_flutuante"):
+			a.position.y = centro.y + sin(tempo*0.9+fase)*1.6
+			a.rotation.y += delta * 0.35
+
+func _detalhes_cidade(raiz: Node3D, c: Dictionary, cont: Dictionary, r: RandomNumberGenerator) -> void:
+	detalhe_fator = 1.0
+	var pedra := material("pedra", Color(1.06,1.04,0.98))
+	var madeira := material("madeira")
+	var escura := material("madeira_escura")
+	# poco central lateral com balde, corda e agua
+	var poco := Node3D.new(); poco.position = Vector3(21,0,34); raiz.add_child(poco)
+	cilindro_taper(poco, Vector3(0,0.95,0), 2.25, 2.55, 1.9, pedra, 16)
+	cilindro(poco, Vector3(0,1.78,0), 1.95, 0.16, material("agua",Color(0.42,0.72,0.95),0.12,0.35))
+	for sx in [-1,1]:
+		cilindro(poco, Vector3(sx*2.25,2.7,0), 0.18, 5.4, escura)
+	var eixo := cilindro(poco, Vector3(0,5.25,0), 0.20, 4.9, madeira)
+	eixo.rotation.z = PI/2
+	var tel_poco := MeshInstance3D.new(); var prism_p := PrismMesh.new()
+	prism_p.size = Vector3(6.4,2.0,4.6); tel_poco.mesh = prism_p
+	tel_poco.material_override = material(cont.telhado, Color(1.08,1.05,1.0))
+	tel_poco.position.y = 6.55; tel_poco.rotation.y = PI/2; poco.add_child(tel_poco)
+	cilindro(poco, Vector3(0,3.65,0), 0.045, 3.1, escura)
+	cilindro_taper(poco, Vector3(0,1.95,0), 0.58, 0.46, 0.9, madeira, 12)
+	# estatua do fundador com espada e pedestal
+	var estatua := Node3D.new(); estatua.position = Vector3(-23,0,30); estatua.rotation.y = 0.35; raiz.add_child(estatua)
+	caixa(estatua, Vector3(0,1.1,0), Vector3(5.4,2.2,5.4), pedra)
+	caixa(estatua, Vector3(0,2.75,0), Vector3(4.1,1.1,4.1), pedra)
+	var bronze := material_cor(Color(0.48,0.42,0.34))
+	cilindro_taper(estatua, Vector3(0,6.4,0), 0.95, 1.35, 6.4, bronze, 14)
+	esfera(estatua, Vector3(0,10.35,0), 0.92, bronze)
+	cone(estatua, Vector3(0,11.55,0), 0.82, 1.7, bronze, 12)
+	caixa(estatua, Vector3(1.75,7.8,0.4), Vector3(0.42,4.4,0.42), bronze).rotation.z = -0.55
+	caixa(estatua, Vector3(2.75,4.9,0.55), Vector3(0.20,4.8,0.62), material_cor(Color(0.72,0.74,0.78)))
+	caixa(estatua, Vector3(-1.85,7.0,0.65), Vector3(2.3,3.6,0.32), bronze)
+	esfera(estatua, Vector3(-1.85,7.0,0.88), 0.58, material_cor(cont.cor,0.8), Vector3(1,1,0.28))
+	# ferraria aberta: forja acesa, bigorna, fole, ferramentas e fumaca
+	var ferraria := Node3D.new(); ferraria.position = Vector3(-56,0,16); ferraria.rotation.y = 1.05; raiz.add_child(ferraria)
+	caixa(ferraria, Vector3(0,0.25,0), Vector3(15,0.5,11), pedra)
+	for sx in [-1,1]:
+		for sz in [-1,1]:
+			cilindro(ferraria, Vector3(sx*6.7,3.6,sz*4.7), 0.28, 7.2, escura)
+	var tel_f := MeshInstance3D.new(); var prism_f := PrismMesh.new()
+	prism_f.size = Vector3(16.5,4.2,12.5); tel_f.mesh = prism_f
+	tel_f.material_override = material(cont.telhado, Color(1.05,1.03,0.98))
+	tel_f.position.y = 9.2; tel_f.rotation.y = PI/2; ferraria.add_child(tel_f)
+	caixa(ferraria, Vector3(-4.4,2.2,-2.4), Vector3(5.2,4.4,4.6), pedra)
+	esfera(ferraria, Vector3(-4.4,2.15,0.15), 1.35, material_cor(Color(1,0.46,0.14),3.0), Vector3(1.25,0.72,0.55))
+	caixa(ferraria, Vector3(-4.4,6.2,-2.4), Vector3(1.7,4.2,1.7), pedra)
+	_particulas_detalhe(ferraria, Vector3(-4.4,8.8,-2.4), Color(0.88,0.89,0.92), 18, 2.0, 1.25, 1.25, 3.2, Vector3(0.5,0.3,0.5))
+	_particulas_detalhe(ferraria, Vector3(-4.4,2.8,0.4), Color(1,0.62,0.22), 22, 2.6, 1.9, 0.28, 1.2, Vector3(0.8,0.35,0.4))
+	caixa(ferraria, Vector3(1.8,1.15,0.8), Vector3(2.6,1.15,1.25), material_cor(Color(0.28,0.29,0.33)))
+	cone(ferraria, Vector3(3.65,1.35,0.8), 0.48, 1.7, material_cor(Color(0.42,0.44,0.48)), 10).rotation.z = -PI/2
+	caixa(ferraria, Vector3(1.8,0.45,0.8), Vector3(1.5,0.9,1.0), escura)
+	caixa(ferraria, Vector3(5.4,1.25,-2.8), Vector3(4.6,0.32,2.0), madeira)
+	for i in 5:
+		var espada := caixa(ferraria, Vector3(3.8+i*0.8,2.15,-2.8), Vector3(0.14,2.5,0.34), material_cor(Color(0.78,0.81,0.86)))
+		espada.rotation.z = 0.18
+		caixa(ferraria, Vector3(3.8+i*0.8,0.95,-2.8), Vector3(0.55,0.16,0.42), escura)
+	_barril_decor(ferraria, Vector3(5.8,0.5,3.2), 1.0)
+	_saco(ferraria, Vector3(-0.8,0.5,3.6), Color(0.32,0.28,0.26), 1.05)
+	var luz_forja := OmniLight3D.new()
+	luz_forja.light_color = Color(1,0.55,0.24); luz_forja.light_energy = 1.5; luz_forja.omni_range = 24
+	luz_forja.position = Vector3(-4.4,3.2,1.2); ferraria.add_child(luz_forja)
+	_placa_direcao(ferraria, Vector3(7.8,0.4,5.2), "Ferraria", -0.5)
+	# estabulo com cercado, feno, cocho e cavalos
+	var estabulo := Node3D.new(); estabulo.position = Vector3(58,0,18); estabulo.rotation.y = -0.95; raiz.add_child(estabulo)
+	caixa(estabulo, Vector3(0,3.4,-4.8), Vector3(19,6.8,0.55), material(cont.parede,Color(1.04,1.02,0.97)))
+	for sx in [-1,1]:
+		caixa(estabulo, Vector3(sx*9.3,3.4,0), Vector3(0.55,6.8,10.5), material(cont.parede,Color(1.04,1.02,0.97)))
+		cilindro(estabulo, Vector3(sx*8.8,3.7,5.0), 0.30, 7.4, escura)
+	var tel_e := MeshInstance3D.new(); var prism_e := PrismMesh.new()
+	prism_e.size = Vector3(21,4.6,13); tel_e.mesh = prism_e
+	tel_e.material_override = material(cont.telhado, Color(1.07,1.04,0.99))
+	tel_e.position.y = 9.0; tel_e.rotation.y = PI/2; estabulo.add_child(tel_e)
+	for i in 4:
+		caixa(estabulo, Vector3(-6.8+i*4.5,2.1,4.9), Vector3(0.28,4.2,0.28), escura)
+	caixa(estabulo, Vector3(0,3.65,4.9), Vector3(18.5,0.32,0.24), madeira)
+	caixa(estabulo, Vector3(0,1.15,4.9), Vector3(18.5,0.32,0.24), madeira)
+	for i in 3:
+		esfera(estabulo, Vector3(-6.2+i*6.0,0.75,1.8), 1.65, material_cor(Color(0.92,0.76,0.40)), Vector3(1.35,0.62,1.0))
+		caixa(estabulo, Vector3(-6.2+i*6.0,0.72,4.15), Vector3(3.6,0.85,1.05), madeira)
+	_criar_animal(estabulo, Vector3(-4.6,0.45,0.4), "cavalo", Color(0.48,0.30,0.18), r)
+	_criar_animal(estabulo, Vector3(4.8,0.45,-0.4), "cavalo", Color(0.78,0.70,0.62), r)
+	_placa_direcao(estabulo, Vector3(10.6,0.2,6.4), "Estábulo", 0.35)
+	# lojas com placas, vitrines e produtos; taverna com mesas
+	var nomes_lojas := ["Taverna", "Padaria", "Alquimia", "Tecidos"]
+	for i in mini(4, _qtd(4)):
+		var ang := 0.72 + float(i) * 1.48
+		var loja := Node3D.new()
+		loja.position = Vector3(cos(ang)*52.0, 0, sin(ang)*45.0)
+		loja.rotation.y = -ang + PI/2
+		raiz.add_child(loja)
+		caixa(loja, Vector3(0,1.35,0), Vector3(7.4,0.35,3.2), madeira)
+		caixa(loja, Vector3(0,0.62,0), Vector3(7.0,1.1,2.8), escura)
+		for sx in [-1,1]:
+			cilindro(loja, Vector3(sx*3.45,2.5,-1.35), 0.15, 5.0, escura)
+			cilindro(loja, Vector3(sx*3.45,2.5,1.35), 0.15, 5.0, escura)
+		for faixa_i in 6:
+			var toldo := caixa(loja, Vector3(-3.0+faixa_i*1.2,5.25,0), Vector3(1.24,0.14,4.1),
+				material_cor(cont.cor if faixa_i%2==0 else Color(0.96,0.92,0.84)))
+			toldo.rotation.x = 0.28
+		for j in 12:
+			var px := -3.1 + float(j%6)*1.24
+			var pz := -0.75 + float(j/6)*1.5
+			if i == 1:
+				esfera(loja, Vector3(px,1.85,pz), 0.42, material_cor(Color(0.92,0.68,0.38)), Vector3(1.35,0.62,0.9))
+			elif i == 2:
+				cilindro_taper(loja, Vector3(px,2.05,pz), 0.16, 0.34, 1.05,
+					material_cor([Color(0.35,0.9,0.55),Color(0.55,0.45,1),Color(1,0.45,0.35)][j%3],1.15), 10)
+			elif i == 3:
+				caixa(loja, Vector3(px,1.9,pz), Vector3(0.95,0.72,0.95),
+					material_cor([Color(0.72,0.24,0.30),Color(0.25,0.45,0.78),Color(0.30,0.68,0.42),Color(0.95,0.76,0.34)][j%4]))
+			else:
+				cilindro(loja, Vector3(px,1.95,pz), 0.30, 0.85, material("madeira"))
+				esfera(loja, Vector3(px,2.45,pz), 0.30, material_cor(Color(0.98,0.90,0.72)))
+		_placa_direcao(loja, Vector3(4.7,0,1.8), nomes_lojas[i], 0.15)
+		_caixa_decor(loja, Vector3(-4.7,0,1.4), 0.95, r.randf()*TAU)
+		_saco(loja, Vector3(4.5,0,-1.7), Color(0.76,0.64,0.46), 0.95)
+		if i == 0:
+			for mesa_i in 3:
+				var mp := Vector3(-5.5+mesa_i*5.5,0,5.6)
+				cilindro(loja, mp+Vector3(0,1.05,0), 1.35, 0.22, madeira)
+				cilindro(loja, mp+Vector3(0,0.5,0), 0.22, 1.0, escura)
+				for banco_i in 3:
+					var ba := TAU*float(banco_i)/3.0
+					cilindro(loja, mp+Vector3(cos(ba)*2.0,0.55,sin(ba)*2.0), 0.48, 1.1, madeira)
+				cilindro(loja, mp+Vector3(0.4,1.45,0.2), 0.24, 0.62, material("madeira"))
+	# varais com roupas, jardins em fileiras, cercas e lampioes do anel
+	for i in _qtd(5):
+		var ang_v := 0.35 + float(i)*1.27
+		var base_v := Vector3(cos(ang_v)*66.0, 0, sin(ang_v)*57.0)
+		var varal := Node3D.new(); varal.position = base_v; varal.rotation.y = -ang_v; raiz.add_child(varal)
+		for sx in [-1,1]:
+			cilindro(varal, Vector3(sx*4.6,2.4,0), 0.13, 4.8, escura)
+		var corda := cilindro(varal, Vector3(0,4.65,0), 0.035, 9.4, escura)
+		corda.rotation.z = PI/2
+		for j in 5:
+			var roupa := caixa(varal, Vector3(-3.6+j*1.8,3.75,0.04), Vector3(1.25,1.75,0.08),
+				material_cor([Color(0.92,0.90,0.84),Color(0.55,0.68,0.92),Color(0.86,0.42,0.42),Color(0.48,0.78,0.52),cont.cor][j%5]))
+			roupa.set_meta("bandeira", true)
+	for i in _qtd(6):
+		var ang_j := 0.18 + float(i)*1.05
+		var jardim := Node3D.new()
+		jardim.position = Vector3(cos(ang_j)*74.0,0,sin(ang_j)*64.0)
+		jardim.rotation.y = -ang_j
+		raiz.add_child(jardim)
+		caixa(jardim, Vector3(0,0.32,0), Vector3(11,0.64,6.5), material("terra",Color(0.72,0.58,0.46)))
+		for fila in 3:
+			for j in 7:
+				var px := -4.5 + j*1.5
+				var pz := -2.1 + fila*2.1
+				esfera(jardim, Vector3(px,0.95,pz), 0.42, material("folhagem_verde",Color(0.9,1.12,0.82)), Vector3(1,0.78,1))
+				if (j+fila) % 2 == 0:
+					esfera(jardim, Vector3(px,1.32,pz), 0.20,
+						material_cor([Color(1,0.5,0.6),Color(1,0.82,0.35),Color(1,0.55,0.3)][(j+fila)%3],0.75))
+		for sx in [-1,1]:
+			caixa(jardim, Vector3(sx*5.8,0.85,0), Vector3(0.22,1.7,6.8), escura)
+	for i in 10:
+		var ang_l := TAU*float(i)/10.0 + 0.18
+		_lampiao(raiz, Vector3(cos(ang_l)*46.0,0.25,sin(ang_l)*40.0), i % 3 == 0)
+	# muralha/portao da capital, ruas de pedra saindo da praca
+	if c.capital:
+		for i in 18:
+			var ang_m := TAU*float(i)/18.0
+			if absf(wrapf(ang_m - PI/2, -PI, PI)) < 0.22: continue
+			var seg := caixa(raiz, Vector3(cos(ang_m)*132.0,6.2,sin(ang_m)*118.0), Vector3(43,12.4,4.6), material(cont.parede,Color(1.02,1.0,0.96)))
+			seg.rotation.y = -ang_m + PI/2
+			for ameia in 5:
+				var off := -16.0 + ameia*8.0
+				var pos_a := Vector3(cos(ang_m)*132.0 - sin(ang_m)*off, 13.7, sin(ang_m)*118.0 + cos(ang_m)*off)
+				var am := caixa(raiz, pos_a, Vector3(4.4,2.8,3.6), material(cont.parede))
+				am.rotation.y = -ang_m + PI/2
+		for sx in [-1,1]:
+			cilindro_taper(raiz, Vector3(sx*13,11,122), 6.4, 7.8, 22, material(cont.parede), 16)
+			cone(raiz, Vector3(sx*13,27.5,122), 9.2, 11, material(cont.telhado,Color(1.08,1.05,1.0)), 16)
+			_lampiao(raiz, Vector3(sx*8.5,0,116), true)
+		caixa(raiz, Vector3(0,20.5,122), Vector3(33,4.2,5.5), pedra)
+		esfera(raiz, Vector3(0,20.5,125.2), 2.0, material_cor(cont.cor,1.4), Vector3(1,1,0.32))
+		_placa_direcao(raiz, Vector3(10,0,104), c.nome, 0.0)
+	for i in 4:
+		var ang_r := PI/2 + float(i)*PI/2
+		var rua := caixa(raiz, Vector3(cos(ang_r)*82.0,0.20,sin(ang_r)*76.0), Vector3(76,0.32,7.5), material("paralelepipedo",Color(1.02,1.0,0.96)))
+		rua.rotation.y = -ang_r
+		for marco_i in 4:
+			var d := 58.0 + marco_i*17.0
+			esfera(raiz, Vector3(cos(ang_r)*d - sin(ang_r)*4.8,0.55,sin(ang_r)*d + cos(ang_r)*4.8), 0.62, pedra, Vector3(1,0.85,1))
+	# vida na praca: aldeoes com rotina, animais, borboletas e peixes da fonte
+	var nomes_aldeoes := ["Aldeão", "Aldeã", "Guarda", "Mercador ambulante", "Bardo", "Ferreiro aprendiz"]
+	var cores_aldeoes := [Color(0.55,0.42,0.30),Color(0.72,0.38,0.48),Color(0.42,0.50,0.68),Color(0.36,0.62,0.42),Color(0.68,0.48,0.78),Color(0.78,0.48,0.28)]
+	for i in mini(6, _qtd(6)):
+		var ang_n := TAU*float(i)/6.0 + 0.5
+		var npc := _criar_npc(raiz, Vector3(cos(ang_n)*27.0,0.35,sin(ang_n)*23.0), nomes_aldeoes[i], cores_aldeoes[i])
+		npc.set_meta("rotina_centro", Vector3(0,0.35,0))
+		npc.set_meta("rotina_raio", 24.0 + float(i)*2.2)
+		npc.set_meta("rotina_vel", 0.055 + float(i)*0.008)
+		npc.set_meta("rotina_fase", ang_n)
+	for i in _qtd(7):
+		var ang_g := r.randf()*TAU
+		_criar_animal(raiz, Vector3(cos(ang_g)*r.randf_range(17,42),0.35,sin(ang_g)*r.randf_range(15,36)),
+			"galinha", [Color(0.96,0.93,0.86),Color(0.72,0.48,0.30),Color(0.38,0.34,0.34)][i%3], r)
+	_criar_animal(raiz, Vector3(-16,0.35,20), "cachorro", Color(0.62,0.44,0.28), r)
+	_criar_animal(raiz, Vector3(15,0.35,-18), "cachorro", Color(0.88,0.84,0.78), r)
+	for i in _qtd(6):
+		var ang_b := r.randf()*TAU
+		_criar_animal(raiz, Vector3(cos(ang_b)*r.randf_range(20,52),r.randf_range(2.2,4.6),sin(ang_b)*r.randf_range(18,45)),
+			"borboleta", [Color(1,0.55,0.72),Color(0.55,0.75,1),Color(1,0.82,0.38)][i%3], r)
+	for i in _qtd(5):
+		var ang_p := r.randf()*TAU
+		_criar_animal(raiz, Vector3(cos(ang_p)*r.randf_range(26,62),r.randf_range(24,38),sin(ang_p)*r.randf_range(24,55)),
+			"passaro", [Color(0.42,0.48,0.62),Color(0.72,0.62,0.50),Color(0.30,0.42,0.55)][i%3], r)
+	for i in 3:
+		_criar_animal(raiz, Vector3(-2.5+i*2.5,1.55,0), "peixe", Color(1,0.58,0.28), r)
+	# entrada sul detalhada (primeiro plano de quem chega a cidade)
+	_placa_direcao(raiz, Vector3(9,0,66), c.nome.replace("Capital de ", ""), -0.25)
+	_lampiao(raiz, Vector3(-9,0,64), true)
+	_caixa_decor(raiz, Vector3(-13,0,58), 1.15, 0.4)
+	_caixa_decor(raiz, Vector3(-12.2,1.55,58.4), 0.9, 0.9)
+	_barril_decor(raiz, Vector3(13.5,0,57), 1.1)
+	_saco(raiz, Vector3(15.2,0,59.5), Color(0.76,0.64,0.46), 1.05)
+	_fogueira(raiz, Vector3(-18,0,70), r, false)
+	for i in 5:
+		_criar_animal(raiz, Vector3(-6+i*3.4,0.35,72+(i%2)*4), "galinha",
+			[Color(0.96,0.93,0.86),Color(0.72,0.48,0.30)][i%2], r)
+	_criar_animal(raiz, Vector3(17,0.35,68), "cachorro", Color(0.45,0.34,0.24), r)
+	for i in 8:
+		var px := -24.0 + i*6.8
+		esfera(raiz, Vector3(px,0.72,80), 0.95, material("folhagem_verde",Color(0.92,1.10,0.84)), Vector3(1.25,0.72,1.1))
+		esfera(raiz, Vector3(px+1.2,1.28,80.6), 0.24,
+			material_cor([Color(1,0.5,0.62),Color(1,0.85,0.4),Color(0.85,0.6,1)][i%3],0.85))
+		caixa(raiz, Vector3(px,0.85,83.5), Vector3(0.22,1.7,0.22), escura)
+	caixa(raiz, Vector3(0,1.35,83.5), Vector3(52,0.2,0.16), madeira)
+	caixa(raiz, Vector3(0,0.65,83.5), Vector3(52,0.2,0.16), madeira)
+	_particulas_detalhe(raiz, Vector3(0,4.5,0), Color(1,0.86,0.45), 30, 1.15, 0.22, 0.30, 4.2, Vector3(34,3.5,30))
+	_sem_sombra_pequenos(raiz)
+
+func _detalhes_porto(raiz: Node3D, p: Dictionary) -> void:
+	detalhe_fator = 1.0
+	var r := RandomNumberGenerator.new()
+	r.seed = int(p.pos.x) ^ int(p.pos.y) ^ 991
+	for i in _qtd(9):
+		var pos := Vector3(r.randf_range(-8,8),1.25,r.randf_range(2,52))
+		if i % 3 == 0:
+			_barril_decor(raiz, pos, r.randf_range(0.9,1.25))
+		elif i % 3 == 1:
+			_caixa_decor(raiz, pos, r.randf_range(0.9,1.3), r.randf()*TAU)
+		else:
+			_saco(raiz, pos, Color(0.76,0.64,0.46), r.randf_range(0.9,1.2))
+	for i in 4:
+		_lampiao(raiz, Vector3(-5.8 if i%2==0 else 5.8,1.2,6+i*14), i == 1)
+	# redes de pesca, cordas, boias e caixas de peixe
+	for i in _qtd(4):
+		var pos_rede := Vector3(-7.5,2.6,10+i*13)
+		var rede := toro(raiz, pos_rede, 1.65, 2.05, material_cor(Color(0.78,0.72,0.58)))
+		rede.rotation.y = PI/2
+		rede.scale = Vector3(1,1.25,0.35)
+		for j in 4:
+			var fio := caixa(raiz, pos_rede+Vector3(0,-1.2+j*0.8,0), Vector3(0.06,0.06,3.5), material_cor(Color(0.82,0.78,0.66)))
+			fio.rotation.y = PI/2
+		esfera(raiz, pos_rede+Vector3(0,2.35,1.7), 0.38, material_cor(Color(1,0.48,0.28),0.8))
+		caixa(raiz, Vector3(6.8,1.75,10+i*13), Vector3(3.2,0.85,2.2), material("madeira"))
+		for j in 4:
+			esfera(raiz, Vector3(5.9+j*0.62,2.35,10+i*13+r.randf_range(-0.5,0.5)), 0.34,
+				material_cor(Color(0.62,0.78,0.88),0.55), Vector3(0.55,0.45,1.35))
+	# barcos menores balancando + gaivotas
+	for i in 2:
+		var barco := Node3D.new()
+		barco.position = Vector3(-15-i*8,0.45,28+i*24)
+		barco.rotation.y = 0.35+i*0.5
+		barco.set_meta("barco", true)
+		raiz.add_child(barco)
+		caixa(barco, Vector3(0,1.15,0), Vector3(4.6,2.3,13), material("madeira_escura"))
+		caixa(barco, Vector3(0,2.5,0), Vector3(5.3,0.4,13.8), material("madeira"))
+		cilindro(barco, Vector3(0,7.2,0), 0.24, 10.5, material("madeira_escura"))
+		caixa(barco, Vector3(0,7.8,0.25), Vector3(5.8,6.2,0.16), material_cor(Color(0.96,0.92,0.82)))
+		_barril_decor(barco, Vector3(1.2,2.7,-4.2), 0.85)
+		_caixa_decor(barco, Vector3(-1.1,2.7,3.8), 0.9, 0.4)
+	for i in _qtd(6):
+		_criar_animal(raiz, Vector3(r.randf_range(-28,28),r.randf_range(17,30),r.randf_range(8,58)),
+			"passaro", Color(0.94,0.95,0.96), r)
+	_placa_direcao(raiz, Vector3(7.5,1.2,2), p.nome, -0.4)
+	_sem_sombra_pequenos(raiz)
+
+func _cogumelos(pai: Node, pos: Vector3, r: RandomNumberGenerator, cor: Color) -> void:
+	for i in r.randi_range(3,7):
+		var p := pos + Vector3(r.randf_range(-1.5,1.5),0,r.randf_range(-1.5,1.5))
+		var alt := r.randf_range(0.45,1.05)
+		cilindro_taper(pai, p+Vector3(0,alt/2,0), 0.13, 0.20, alt, material_cor(Color(0.94,0.88,0.76)), 9)
+		cone(pai, p+Vector3(0,alt+0.22,0), r.randf_range(0.42,0.72), 0.55, material_cor(cor,0.85), 12)
+		esfera(pai, p+Vector3(0.18,alt+0.42,0.12), 0.10, material_cor(Color(1,1,1),0.7))
+
+func _tronco_caido(pai: Node, pos: Vector3, r: RandomNumberGenerator, t: Dictionary) -> void:
+	var tronco := Node3D.new(); tronco.position = pos; tronco.rotation.y = r.randf()*TAU; pai.add_child(tronco)
+	var corpo_t := cilindro_taper(tronco, Vector3(0,0.62,0), 0.52, 0.72, r.randf_range(5.5,8.5), material("casca"), 13)
+	corpo_t.rotation.z = PI/2
+	for sx in [-1,1]:
+		var topo := cilindro(tronco, Vector3(sx*3.55,0.62,0), 0.54, 0.16, material("madeira"))
+		topo.rotation.z = PI/2
+	for i in 6:
+		esfera(tronco, Vector3(r.randf_range(-3.2,3.2),1.18,r.randf_range(-0.35,0.35)), r.randf_range(0.42,0.78),
+			material(t.folha, Color(0.9,1.08,0.84)), Vector3(1.25,0.48,1.0))
+	_cogumelos(tronco, Vector3(2.4,0.15,0.8), r, Color(0.92,0.42,0.30))
+
+func _acampamento(pai: Node, pos: Vector3, r: RandomNumberGenerator, cor_tenda: Color) -> void:
+	var camp := Node3D.new(); camp.position = pos; camp.rotation.y = r.randf()*TAU; pai.add_child(camp)
+	var tenda := MeshInstance3D.new(); var prism := PrismMesh.new()
+	prism.size = Vector3(6.8,4.4,7.6); tenda.mesh = prism
+	tenda.material_override = material_cor(cor_tenda)
+	tenda.position.y = 2.2; tenda.rotation.y = PI/2; camp.add_child(tenda)
+	caixa(camp, Vector3(0,1.65,3.86), Vector3(2.3,3.3,0.16), material_cor(Color(0.16,0.12,0.10)))
+	for sx in [-1,1]:
+		cilindro(camp, Vector3(sx*3.2,1.7,3.7), 0.11, 3.4, material("madeira_escura"))
+	_fogueira(camp, Vector3(0,0,7.2), r, true)
+	for i in 3:
+		var ang := TAU*float(i)/3.0 + 0.5
+		var tronco := cilindro(camp, Vector3(cos(ang)*3.4,0.45,7.2+sin(ang)*3.4), 0.42, 3.4, material("casca"))
+		tronco.rotation.z = PI/2
+		tronco.rotation.y = -ang
+	_caixa_decor(camp, Vector3(4.6,0,2.4), 1.0, r.randf()*TAU)
+	_barril_decor(camp, Vector3(-4.7,0,2.8), 1.0)
+	_saco(camp, Vector3(4.2,0,-2.6), Color(0.70,0.58,0.42), 1.0)
+	_lampiao(camp, Vector3(-4.2,0,6.2), false)
+	caixa(camp, Vector3(2.9,0.18,7.0), Vector3(2.6,0.18,1.7), material_cor(Color(0.62,0.28,0.30)))
+
+func _ruina_menor(pai: Node, pos: Vector3, r: RandomNumberGenerator, com_tesouro := true) -> void:
+	var ruina := Node3D.new(); ruina.position = pos; ruina.rotation.y = r.randf()*TAU; pai.add_child(ruina)
+	var pedra_r := material("pedra", Color(1.04,1.0,0.92))
+	caixa(ruina, Vector3(0,0.55,0), Vector3(15,1.1,11), pedra_r)
+	for i in 5:
+		var alt_c: float = [6.5,9.5,4.2,8.2,5.4][i]
+		cilindro(ruina, Vector3(-6+i*3,1.1+alt_c/2,-4.2), 0.72, alt_c, pedra_r)
+		if i != 2:
+			caixa(ruina, Vector3(-6+i*3,1.55+alt_c,-4.2), Vector3(1.9,0.9,1.9), pedra_r)
+		cilindro(ruina, Vector3(-6+i*3,1.1+alt_c*0.32,4.2), 0.72, alt_c*0.64, pedra_r)
+	caixa(ruina, Vector3(-2.2,11.4,-4.2), Vector3(9.5,1.15,2.1), pedra_r)
+	for i in 7:
+		esfera(ruina, Vector3(r.randf_range(-7,7),0.55,r.randf_range(-5.5,5.5)), r.randf_range(0.55,1.15), pedra_r, Vector3(1.2,0.62,1))
+	for i in 5:
+		esfera(ruina, Vector3(r.randf_range(-6.5,6.5),1.25,r.randf_range(-4.5,4.5)), 0.72,
+			material("folhagem_verde",Color(0.86,1.05,0.80)), Vector3(1.25,0.52,1.1))
+	if com_tesouro:
+		var bau := Node3D.new(); bau.position = Vector3(0,1.1,0.6); bau.rotation.y = 0.35; ruina.add_child(bau)
+		caixa(bau, Vector3(0,0.72,0), Vector3(2.7,1.45,1.8), material("madeira_escura"))
+		var tampa := cilindro(bau, Vector3(0,1.48,0), 0.92, 2.7, material("madeira"))
+		tampa.rotation.z = PI/2
+		tampa.scale.z = 0.72
+		for sx in [-0.85,0.85]:
+			caixa(bau, Vector3(sx,1.0,0.94), Vector3(0.34,1.9,0.10), material_cor(Color(1,0.78,0.34),1.1))
+		esfera(bau, Vector3(0,1.15,1.0), 0.34, material_cor(Color(1,0.82,0.36),1.8))
+		_particulas_detalhe(bau, Vector3(0,2.2,0), Color(1,0.82,0.38), 16, 0.85, 0.35, 0.30, 2.6, Vector3(1.2,0.4,0.8))
+
+func _altar(pai: Node, pos: Vector3, r: RandomNumberGenerator, cor: Color) -> void:
+	var altar := Node3D.new(); altar.position = pos; altar.rotation.y = r.randf()*TAU; pai.add_child(altar)
+	caixa(altar, Vector3(0,0.45,0), Vector3(7.5,0.9,7.5), material("pedra",Color(1.03,1.0,0.94)))
+	caixa(altar, Vector3(0,1.55,0), Vector3(4.8,1.3,3.2), material("pedra"))
+	for i in 6:
+		var ang := TAU*float(i)/6.0
+		var pedra_a := caixa(altar, Vector3(cos(ang)*5.6,2.5,sin(ang)*5.6), Vector3(1.5,5.0,1.2), material("pedra",Color(0.96,0.95,0.92)))
+		pedra_a.rotation.y = -ang
+		pedra_a.rotation.z = cos(ang)*0.10
+	esfera(altar, Vector3(0,3.15,0), 0.85, material("cristal",cor.lightened(0.25),0.2,1.8))
+	_particulas_detalhe(altar, Vector3(0,3.8,0), cor, 24, 1.0, 0.45, 0.32, 3.4, Vector3(2.4,0.5,2.4))
+	for i in 5:
+		var px := -1.8 + i*0.9
+		cilindro(altar, Vector3(px,2.65,1.95), 0.16, 0.85, material_cor(Color(0.96,0.90,0.76)))
+		esfera(altar, Vector3(px,3.28,1.95), 0.17, material_cor(Color(1,0.68,0.28),2.8), Vector3(0.75,1.25,0.75))
+	var luz := OmniLight3D.new()
+	luz.light_color = cor; luz.light_energy = 1.05; luz.omni_range = 19
+	luz.position = Vector3(0,4.2,0); altar.add_child(luz)
+
+func _ossada(pai: Node, pos: Vector3, r: RandomNumberGenerator, esc := 1.0) -> void:
+	var oss := Node3D.new(); oss.position = pos; oss.rotation.y = r.randf()*TAU; oss.scale = Vector3.ONE*esc; pai.add_child(oss)
+	var osso := material_cor(Color(0.92,0.88,0.78))
+	var espinha := cilindro(oss, Vector3(0,0.75,0), 0.24, 8.5, osso)
+	espinha.rotation.z = PI/2
+	for i in 6:
+		var costela := toro(oss, Vector3(-3.2+i*1.28,0.35,0), 1.15, 1.42, osso)
+		costela.rotation.y = PI/2
+		costela.scale = Vector3(1,1.25,0.42)
+	esfera(oss, Vector3(5.15,0.95,0), 1.05, osso, Vector3(1.25,0.88,0.92))
+	for sx in [-1,1]:
+		esfera(oss, Vector3(5.75,1.18,sx*0.48), 0.27, material_cor(Color(0.10,0.09,0.08)))
+		var chifre := cone(oss, Vector3(4.65,1.95,sx*0.72), 0.28, 2.2, osso, 9)
+		chifre.rotation.z = -0.75
+		chifre.rotation.x = sx*0.45
+	for i in 5:
+		var osso_solto := cilindro(oss, Vector3(r.randf_range(-4,4),0.28,r.randf_range(2.2,4.2)), 0.16, 2.3, osso)
+		osso_solto.rotation.z = PI/2
+		osso_solto.rotation.y = r.randf()*TAU
+
+func _detalhes_chunk(raiz: Node3D, k: Vector2i, origem: Vector2, t: Dictionary) -> void:
+	var r := RandomNumberGenerator.new()
+	r.seed = int(abs(k.x*2654435761) ^ abs(k.y*97531) ^ 20261217)
+	var centro_local := Vector2(origem.x+CHUNK/2, origem.y+CHUNK/2)
+	if mascara_terra(centro_local) < 0.18:
+		return
+	# LOD de detalhes: longe do jogador so marcos/placas; perto, densidade cheia
+	var dist_jog := 0.0
+	if player:
+		dist_jog = centro_local.distance_to(Vector2(player.global_position.x, player.global_position.z))
+	detalhe_fator = 1.0 if dist_jog < 270.0 else (0.45 if dist_jog < 430.0 else 0.16)
+	var detalhe := Node3D.new()
+	raiz.add_child(detalhe)
+	var pontos := []
+	for i in 42:
+		var x := origem.x + r.randf()*CHUNK
+		var z := origem.y + r.randf()*CHUNK
+		var h := altura_em(x,z)
+		if h < 1.15: continue
+		if _dist_cidade_mais_perto(Vector2(x,z)) < 60.0: continue
+		pontos.append(Vector3(x-centro_local.x, h, z-centro_local.y))
+	if pontos.is_empty():
+		return
+	var idx := 0
+	var proximo = func() -> Vector3:
+		var p: Vector3 = pontos[idx % pontos.size()]
+		idx += 1
+		return p
+	# natureza miuda densa: cogumelos, troncos, arbustos com frutos, pedras, ninhos
+	for i in _qtd(7):
+		_cogumelos(detalhe, proximo.call(), r,
+			Color(0.45,0.95,0.82) if t.nome == "Pântano das Brumas" else Color(0.92,0.42,0.30))
+	for i in _qtd(4):
+		_tronco_caido(detalhe, proximo.call(), r, t)
+	for i in _qtd(10):
+		var p: Vector3 = proximo.call()
+		var folha := material(t.folha, Color(0.86,1.02,0.82).lerp(Color(1.14,1.06,0.80), r.randf()))
+		esfera(detalhe, p+Vector3(0,0.72,0), r.randf_range(0.85,1.45), folha, Vector3(1.22,0.74,1.18))
+		for j in 6:
+			esfera(detalhe, p+Vector3(r.randf_range(-1.0,1.0),r.randf_range(0.75,1.45),r.randf_range(-1.0,1.0)), 0.17,
+				material_cor([Color(1,0.42,0.42),Color(1,0.78,0.34),Color(0.72,0.48,1)][j%3],0.8))
+	for i in _qtd(8):
+		var p2: Vector3 = proximo.call()
+		if modelos.has("rock_07") and i % 2 == 0:
+			_instanciar_modelo("rock_07", detalhe, p2+Vector3(0,-0.12,0), r.randf_range(5.5,10.5), r.randf()*TAU)
+		else:
+			for j in 3:
+				var rocha := esfera(detalhe, p2+Vector3(r.randf_range(-1.4,1.4),0.42,r.randf_range(-1.4,1.4)),
+					r.randf_range(0.55,1.35), material("pedra",Color(0.88,0.89,0.92)), Vector3(1.18,0.70,1))
+				rocha.rotation.y = r.randf()*TAU
+	for i in _qtd(3):
+		var p3: Vector3 = proximo.call()
+		var ninho := toro(detalhe, p3+Vector3(0,0.42,0), 0.72, 1.08, material("casca"))
+		ninho.scale.y = 0.42
+		for j in 3:
+			esfera(detalhe, p3+Vector3(r.randf_range(-0.42,0.42),0.68,r.randf_range(-0.42,0.42)), 0.30,
+				material_cor(Color(0.82,0.90,0.96)), Vector3(0.82,1.05,0.82))
+	# marcos de exploracao: um por chunk, variando deterministicamente
+	var sorteio := r.randf()
+	var p_marco: Vector3 = proximo.call()
+	if sorteio < 0.20:
+		_acampamento(detalhe, p_marco, r, [Color(0.72,0.58,0.42),Color(0.42,0.55,0.48),Color(0.62,0.38,0.34)][r.randi()%3])
+	elif sorteio < 0.38:
+		_ruina_menor(detalhe, p_marco, r, true)
+	elif sorteio < 0.52:
+		_altar(detalhe, p_marco, r, t.cor)
+	elif sorteio < 0.64:
+		_ossada(detalhe, p_marco, r, r.randf_range(0.9,1.7))
+	elif sorteio < 0.78:
+		# caverna: boca escura emoldurada por rochas e cristais
+		var cav := Node3D.new(); cav.position = p_marco; cav.rotation.y = r.randf()*TAU; detalhe.add_child(cav)
+		esfera(cav, Vector3(0,3.4,-1.5), 5.2, material("pedra",Color(0.62,0.63,0.68)), Vector3(1.35,0.92,0.95))
+		esfera(cav, Vector3(0,2.7,2.2), 3.1, material_cor(Color(0.035,0.035,0.05)), Vector3(1.02,1.12,0.55))
+		for i in 7:
+			var ang := PI*float(i)/6.0
+			esfera(cav, Vector3(cos(ang)*4.7,1.0+sin(ang)*4.6,2.5), r.randf_range(0.8,1.35),
+				material("pedra",Color(0.80,0.81,0.86)), Vector3(1.1,0.82,1))
+		for i in 4:
+			cone(cav, Vector3(r.randf_range(-4.5,4.5),1.15,3.6), 0.42, r.randf_range(1.6,2.8),
+				material("cristal",t.cor.lightened(0.3),0.2,1.25), 7).rotation.z = r.randf_range(-0.35,0.35)
+		_particulas_detalhe(cav, Vector3(0,2.8,3.2), t.cor, 18, 0.75, 0.28, 0.30, 3.2, Vector3(2.6,1.6,0.7))
+	elif sorteio < 0.90:
+		# penhasco com cachoeira e pocinha de riacho com pedras/juncos/peixes
+		var pen := Node3D.new(); pen.position = p_marco; pen.rotation.y = r.randf()*TAU; detalhe.add_child(pen)
+		for i in 5:
+			esfera(pen, Vector3(-5.5+i*2.75,3.2+sin(i*1.4)*1.1,-3.2), r.randf_range(2.6,4.2),
+				material("pedra",Color(0.78,0.79,0.84)), Vector3(1.05,1.25,0.92))
+		_cachoeira(pen, Vector3(0,5.2,0.4), 10.5, 4.6)
+		var pocinha := cilindro(pen, Vector3(0,0.22,4.6), 6.4, 0.34, material("agua",Color(0.45,0.76,0.96),0.12,0.32))
+		pocinha.scale.z = 0.72
+		for i in 9:
+			var ang := TAU*float(i)/9.0
+			esfera(pen, Vector3(cos(ang)*6.2,0.42,4.6+sin(ang)*4.5), r.randf_range(0.5,0.95),
+				material("pedra",Color(0.86,0.87,0.90)), Vector3(1.15,0.62,1))
+			if i % 2 == 0:
+				for j in 3:
+					var junco := cilindro(pen, Vector3(cos(ang)*5.7+r.randf_range(-0.4,0.4),1.15,4.6+sin(ang)*4.1), 0.055, 2.3,
+						material_cor(Color(0.34,0.62,0.36)))
+					junco.rotation.z = r.randf_range(-0.16,0.16)
+		for i in 2:
+			_criar_animal(pen, Vector3(-2.2+i*4.4,0.55,4.6), "peixe", Color(0.55,0.82,1), r)
+	else:
+		# carroca quebrada de viajante com carga espalhada
+		var carr := Node3D.new(); carr.position = p_marco; carr.rotation.y = r.randf()*TAU; carr.rotation.z = 0.10; detalhe.add_child(carr)
+		caixa(carr, Vector3(0,1.55,0), Vector3(5.8,0.35,3.1), material("madeira"))
+		for sx in [-1,1]:
+			caixa(carr, Vector3(0,2.35,sx*1.5), Vector3(5.8,1.25,0.18), material("madeira_escura"))
+		var roda_a := toro(carr, Vector3(-0.4,1.25,1.85), 0.88, 1.28, material("madeira_escura"))
+		var roda_b := toro(carr, Vector3(3.4,0.55,3.1), 0.88, 1.28, material("madeira_escura"))
+		roda_b.rotation.x = PI/2
+		_caixa_decor(carr, Vector3(-1.5,1.75,0), 1.05, 0.3)
+		_caixa_decor(carr, Vector3(3.8,0,2.2), 0.95, 0.8)
+		_barril_decor(carr, Vector3(-4.2,0,2.6), 1.0)
+		_saco(carr, Vector3(1.8,1.75,0.5), Color(0.76,0.64,0.46), 1.0)
+		_saco(carr, Vector3(4.6,0,-1.8), Color(0.68,0.56,0.42), 0.95)
+	# estradas: placa p/ cidade mais perto + marcos de pedra
+	var cidade_perto: Dictionary = CIDADES[0]
+	var bd := 1e18
+	for c in CIDADES:
+		var d: float = centro_local.distance_to(c.pos)
+		if d < bd:
+			bd = d
+			cidade_perto = c
+	if bd > 95.0 and bd < 1500.0:
+		var p_placa: Vector3 = proximo.call()
+		var dir_cidade: Vector2 = (cidade_perto.pos - centro_local).normalized()
+		_placa_direcao(detalhe, p_placa, cidade_perto.nome.replace("Capital de ", ""), atan2(dir_cidade.x, dir_cidade.y) - PI/2)
+		for i in _qtd(3):
+			var p_marco2: Vector3 = proximo.call()
+			caixa(detalhe, p_marco2+Vector3(0,0.85,0), Vector3(0.85,1.7,0.85), material("pedra",Color(1.02,1.0,0.94)))
+			esfera(detalhe, p_marco2+Vector3(0,1.95,0), 0.34, material_cor(t.cor,0.9))
+	# vida e atmosfera por territorio
+	for i in _qtd(4):
+		var p4: Vector3 = proximo.call()
+		_criar_animal(detalhe, p4+Vector3(0,r.randf_range(2.0,4.4),0), "borboleta",
+			[Color(1,0.55,0.72),Color(0.55,0.75,1),Color(1,0.82,0.38),t.cor][i%4], r)
+	for i in _qtd(3):
+		var p5: Vector3 = proximo.call()
+		_criar_animal(detalhe, p5+Vector3(0,r.randf_range(20,34),0), "passaro",
+			Color(0.42,0.48,0.62) if t.nome != "Tundra de Gelo Azul" else Color(0.94,0.96,0.98), r)
+	if t.nome in ["Floresta Âmbar", "Reino de Aethelgard", "Pântano das Brumas"]:
+		_particulas_detalhe(detalhe, Vector3(0,13,0),
+			Color(1,0.66,0.28) if t.nome == "Floresta Âmbar" else Color(0.62,0.92,0.55),
+			70, 1.5, -1.15, 0.42, 5.5, Vector3(52,5,52))
+		_particulas_detalhe(detalhe, Vector3(0,2.6,0), Color(0.85,1,0.45), 42, 0.75, 0.30, 0.34, 4.6, Vector3(48,2.2,48))
+	if t.nome == "Vale dos Cristais" or t.nome == "Arquipélago Flutuante de Zephyrn":
+		for i in _qtd(5):
+			var p6: Vector3 = proximo.call()
+			var cristal := Node3D.new()
+			cristal.position = p6 + Vector3(0, r.randf_range(3.2,6.5), 0)
+			detalhe.add_child(cristal)
+			cone(cristal, Vector3.ZERO, 0.85, 3.6, material("cristal",t.cor.lightened(0.3),0.2,1.5), 7)
+			cone(cristal, Vector3(0,-2.15,0), 0.62, 2.2, material("cristal",t.cor.lightened(0.15),0.2,1.2), 7).rotation.x = PI
+			cristal.set_meta("tipo_vida", "cristal")
+			cristal.set_meta("centro_vida", cristal.position)
+			cristal.set_meta("raio_vida", 0.0)
+			cristal.set_meta("vel_vida", 0.4)
+			cristal.set_meta("fase_vida", r.randf()*TAU)
+			cristal.set_meta("cristal_flutuante", true)
+			vida_movel.append(cristal)
+	if t.nome == "Deserto de Vidro":
+		for i in _qtd(4):
+			var p7: Vector3 = proximo.call()
+			_ossada(detalhe, p7, r, r.randf_range(0.55,0.9))
+	_sem_sombra_pequenos(detalhe)
 
 func _criar_cacto(raiz: Node3D, local: Vector3, r: RandomNumberGenerator) -> void:
 	var verde := material_cor(Color(0.20,0.48,0.28))
@@ -1617,6 +2452,7 @@ func _criar_cidade(c: Dictionary) -> Node3D:
 		caixa(carroca, Vector3(3.9,1.15,-0.8), Vector3(3.4,0.22,0.22), material("madeira_escura")).rotation.z = -0.22
 		esfera(carroca, Vector3(-0.6,2.9,0), 1.55, material_cor(Color(0.92,0.76,0.42)), Vector3(1.5,0.72,0.95))
 		caixa(carroca, Vector3(1.7,2.7,0.5), Vector3(1.5,1.5,1.5), material("madeira")).rotation.y = 0.3
+	_detalhes_cidade(raiz, c, cont, r)
 	_criar_npc(raiz, Vector3(10,0.35,9), cont.rainha if c.capital else "Guarda da Vila", cont.cor)
 	_criar_npc(raiz, Vector3(-13,0.35,11), "Ferreiro(a) — Forja [F]", Color(1,0.6,0.25))
 	_criar_npc(raiz, Vector3(17,0.35,-11), "Mercador(a)", Color(0.5,0.9,0.6))
@@ -1861,6 +2697,7 @@ func _criar_porto(p: Dictionary) -> Node3D:
 	caixa(barco, Vector3(0,3.5,0), Vector3(8,0.5,23), material("madeira"))
 	cilindro(barco, Vector3(0,10,0), 0.32, 15, material("madeira_escura"))
 	caixa(barco, Vector3(0,11,0.3), Vector3(8.5,9,0.18), material_cor(Color(0.96,0.92,0.82)))
+	_detalhes_porto(raiz, p)
 	_criar_npc(raiz, Vector3(0,1.2,8), "Capitão do Porto [F]", Color(0.4,0.7,1))
 	var rot := Label3D.new(); rot.text = p.nome; rot.font_size = 80; rot.position.y = 18
 	rot.billboard = BaseMaterial3D.BILLBOARD_ENABLED; rot.outline_size = 12
@@ -2197,6 +3034,7 @@ func _process(delta: float) -> void:
 		_efeito(player.global_position+Vector3(0,2,0), Color(0.9,0.85,0.6), 3, 3, 0.3)
 	ex_carga = minf(100, ex_carga + delta*1.1)
 	if mirando >= 0: _atualizar_indicador()
+	_atualizar_vida_movel(delta)
 	_atualizar_inimigos(delta)
 	_atualizar_projeteis(delta)
 	_atualizar_drops(delta)
@@ -2235,6 +3073,12 @@ func _process(delta: float) -> void:
 			refs_n["braco_esq"].rotation.x = sin(tempo*1.6+fase_n+PI)*0.13 - 0.10
 			refs_n["cabeca"].rotation.y = sin(tempo*0.55+fase_n)*0.28
 			refs_n["capa"].rotation.x = 0.12 + sin(tempo*2.2+fase_n)*0.05
+		if npc.has_meta("rotina_centro"):
+			var centro_r: Vector3 = npc.get_meta("rotina_centro")
+			var ang_r := tempo * float(npc.get_meta("rotina_vel",0.06)) + float(npc.get_meta("rotina_fase",0.0))
+			var raio_r: float = float(npc.get_meta("rotina_raio",24.0))
+			npc.position = centro_r + Vector3(cos(ang_r)*raio_r, absf(sin(tempo*5.2+fase_n))*0.10, sin(ang_r)*raio_r*0.86)
+			npc.rotation.y = -ang_r
 		var marcador: Label3D = npc.get_meta("marcador", null)
 		if marcador:
 			marcador.position.y = 3.95 + sin(tempo*2.6+fase_n)*0.14
@@ -3686,6 +4530,11 @@ func _preparar_screenshot() -> void:
 				ei.set_meta("velocidade", 0.0)
 			_criar_drop(player.global_position+Vector3(3.4,0,-1.6), _gerar_arma("Duelista", true))
 			_banner("⚔ Deflexão perfeita — postura do inimigo quase quebrada!")
+		"floresta":
+			dia = 0.455
+			_teleportar(Vector3(-5980,0,2640), true)
+			cam_yaw = 0.65; cam_pitch = -0.30; cam_dist = 11.5
+			corpo.rotation.y = 2.55
 		"norte":
 			dia = 0.525 # crepusculo: aurora boreal visivel sobre a tundra
 			_teleportar(Vector3(700,0,-6185), true)
