@@ -55,7 +55,7 @@ permissions:
 
 concurrency:
   group: "aetheria-ios-${{ github.ref }}"
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   GODOT_VERSION: "4.4.1"
@@ -76,7 +76,7 @@ jobs:
     # Intel pool: o pool arm64 (macos-15) cancelou o job em 17/12/2026 por
     # falta de capacidade ("job was not acquired by Runner"). O Godot
     # universal e o Xcode 16 rodam igual no Intel; o IPA continua arm64.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
