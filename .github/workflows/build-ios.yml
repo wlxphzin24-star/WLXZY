@@ -403,12 +403,18 @@ jobs:
           # Pillow num venv próprio: o python3 do runner macOS é
           # "externally managed" e o pip global falha (exit 1).
           python3 -m venv "$RUNNER_TEMP/venv-texturas"
-          "$RUNNER_TEMP/venv-texturas/bin/python" -m pip install --quiet --upgrade pip pillow trimesh fast-simplification
+          "$RUNNER_TEMP/venv-texturas/bin/python" -m pip install --quiet --upgrade pip pillow
+          # trimesh/fast-simplification sao OPCIONAIS (so decimam modelos);
+          # se nao houver wheel p/ este runner, segue sem decimacao.
+          "$RUNNER_TEMP/venv-texturas/bin/python" -m pip install --quiet trimesh fast-simplification || echo "::warning::trimesh/fast-simplification indisponivel neste runner; seguindo sem decimacao de modelos."
           cd "$PROJECT_DIR"
           "$RUNNER_TEMP/venv-texturas/bin/python" scripts/gerar_texturas.py
           # Assets fotograficos CC0 (Poly Haven): texturas PBR, modelos glTF
           # e HDRI de ceu. O repo so tem texto; os binarios vem daqui.
-          "$RUNNER_TEMP/venv-texturas/bin/python" scripts/baixar_assets.py
+          # Se o download falhar, o jogo usa as texturas procedurais de
+          # reserva geradas acima; nao derruba o build inteiro.
+          "$RUNNER_TEMP/venv-texturas/bin/python" scripts/baixar_assets.py || echo "::warning::Download de assets CC0 falhou; seguindo com texturas procedurais de reserva."
+          mkdir -p assets/texturas assets/modelos assets/ceu
           ls assets/texturas | head
           ls assets/modelos assets/ceu
 
