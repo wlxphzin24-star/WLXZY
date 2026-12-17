@@ -76,7 +76,7 @@ jobs:
     # Intel pool: o pool arm64 (macos-15) cancelou o job em 17/12/2026 por
     # falta de capacidade ("job was not acquired by Runner"). O Godot
     # universal e o Xcode 16 rodam igual no Intel; o IPA continua arm64.
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
 
     steps:
@@ -396,17 +396,21 @@ jobs:
           fi
           echo "Export templates ${GODOT_VERSION}.stable instalados (ios.zip presente)."
 
-      - name: "Gerar texturas e ícone (procedurais)"
+      - name: "Baixar assets CC0 reais (PBR, modelos, HDRI) + texturas procedurais de reserva"
         shell: bash
         run: |
           set -euo pipefail
           # Pillow num venv próprio: o python3 do runner macOS é
           # "externally managed" e o pip global falha (exit 1).
           python3 -m venv "$RUNNER_TEMP/venv-texturas"
-          "$RUNNER_TEMP/venv-texturas/bin/python" -m pip install --quiet --upgrade pip pillow
+          "$RUNNER_TEMP/venv-texturas/bin/python" -m pip install --quiet --upgrade pip pillow trimesh fast-simplification
           cd "$PROJECT_DIR"
           "$RUNNER_TEMP/venv-texturas/bin/python" scripts/gerar_texturas.py
+          # Assets fotograficos CC0 (Poly Haven): texturas PBR, modelos glTF
+          # e HDRI de ceu. O repo so tem texto; os binarios vem daqui.
+          "$RUNNER_TEMP/venv-texturas/bin/python" scripts/baixar_assets.py
           ls assets/texturas | head
+          ls assets/modelos assets/ceu
 
       - name: "Importar recursos do projeto"
         shell: bash
