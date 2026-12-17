@@ -73,6 +73,9 @@ jobs:
     # macos-15 (arm64, Xcode 16.x por padrão): compatível com o template
     # iOS do Godot 4.4.1. Não use macos-14 (aposentado pelo GitHub em
     # nov/2026) nem macos-latest sem testar (salta para a imagem mais nova).
+    # Intel pool: o pool arm64 (macos-15) cancelou o job em 17/12/2026 por
+    # falta de capacidade ("job was not acquired by Runner"). O Godot
+    # universal e o Xcode 16 rodam igual no Intel; o IPA continua arm64.
     runs-on: macos-15-intel
     timeout-minutes: 60
 
@@ -397,9 +400,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet pillow
+          # Pillow num venv próprio: o python3 do runner macOS é
+          # "externally managed" e o pip global falha (exit 1).
+          python3 -m venv "$RUNNER_TEMP/venv-texturas"
+          "$RUNNER_TEMP/venv-texturas/bin/python" -m pip install --quiet --upgrade pip pillow
           cd "$PROJECT_DIR"
-          python3 scripts/gerar_texturas.py
+          "$RUNNER_TEMP/venv-texturas/bin/python" scripts/gerar_texturas.py
           ls assets/texturas | head
 
       - name: "Importar recursos do projeto"
